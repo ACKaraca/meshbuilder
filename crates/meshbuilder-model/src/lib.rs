@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod identity;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
