@@ -885,4 +885,864 @@ mod tests {
         );
         assert_eq!(scene.object(ObjectId::new(3)).unwrap().parent(), None);
     }
+
+    fn assert_transform_close(left: Transform, right: Transform) {
+        for (left_row, right_row) in left.rows().iter().zip(right.rows().iter()) {
+            for (left_value, right_value) in left_row.iter().zip(right_row.iter()) {
+                assert!(
+                    (left_value - right_value).abs() < 1e-12,
+                    "transforms differ: {left:?} vs {right:?}"
+                );
+            }
+        }
+    }
+
+    fn assert_point_close(left: [f64; 3], right: [f64; 3]) {
+        for (left_value, right_value) in left.iter().zip(right.iter()) {
+            assert!(
+                (left_value - right_value).abs() < 1e-12,
+                "points differ: {left:?} vs {right:?}"
+            );
+        }
+    }
+
+    fn translation_of(transform: Transform) -> [f64; 3] {
+        let rows = transform.rows();
+        [rows[0][3], rows[1][3], rows[2][3]]
+    }
+
+    fn scale_uniform(factor: f64) -> Transform {
+        Transform::from_rows([
+            [factor, 0.0, 0.0, 0.0],
+            [0.0, factor, 0.0, 0.0],
+            [0.0, 0.0, factor, 0.0],
+        ])
+        .unwrap()
+    }
+
+    fn rotate_z_90() -> Transform {
+        Transform::from_rows([
+            [0.0, -1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ])
+        .unwrap()
+    }
+
+    fn apply_to_point(transform: Transform, point: [f64; 3]) -> [f64; 3] {
+        let rows = transform.rows();
+        [
+            rows[0][0] * point[0] + rows[0][1] * point[1] + rows[0][2] * point[2] + rows[0][3],
+            rows[1][0] * point[0] + rows[1][1] * point[1] + rows[1][2] * point[2] + rows[1][3],
+            rows[2][0] * point[0] + rows[2][1] * point[1] + rows[2][2] * point[2] + rows[2][3],
+        ]
+    }
+
+    fn assert_every_object_has_existing_layer(scene: &Scene) {
+        for scene_object in scene.objects().values() {
+            assert!(
+                scene.layers().contains_key(&scene_object.layer()),
+                "object {} references missing layer {}",
+                scene_object.id().get(),
+                scene_object.layer().get()
+            );
+        }
+    }
+
+    #[test]
+    fn transform_identity_is_the_neutral_element() {
+        let transform = Transform::translation(3.0, -4.0, 5.0).unwrap();
+        assert_transform_close(Transform::identity().concat(transform).unwrap(), transform);
+        assert_transform_close(transform.concat(Transform::identity()).unwrap(), transform);
+        assert_transform_close(
+            Transform::identity().inverse().unwrap(),
+            Transform::identity(),
+        );
+        assert_eq!(Transform::default(), Transform::identity());
+    }
+
+    #[test]
+    fn transform_inverse_round_trips_rotation_scale_and_translation() {
+        let transform = rotate_z_90()
+            .concat(Transform::translation(2.0, 3.0, 4.0).unwrap())
+            .unwrap()
+            .concat(scale_uniform(2.0))
+            .unwrap();
+        let inverse = transform.inverse().unwrap();
+        assert_transform_close(transform.concat(inverse).unwrap(), Transform::identity());
+        assert_transform_close(inverse.concat(transform).unwrap(), Transform::identity());
+
+        let point = [1.5, -2.0, 0.5];
+        assert_point_close(
+            apply_to_point(inverse, apply_to_point(transform, point)),
+            point,
+        );
+    }
+
+    #[test]
+    fn transform_concat_matches_sequential_point_mapping() {
+        let first = Transform::translation(2.0, 0.0, 0.0).unwrap();
+        let second = rotate_z_90();
+        let combined = second.concat(first).unwrap();
+        let point = [3.0, 1.0, 0.0];
+        assert_point_close(
+            apply_to_point(combined, point),
+            apply_to_point(second, apply_to_point(first, point)),
+        );
+    }
+
+    #[test]
+    fn transform_rejects_non_finite_values_and_singular_inverses() {
+        assert_eq!(
+            Transform::from_rows([
+                [f64::NAN, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ]),
+            Err(SceneError::InvalidTransform)
+        );
+        assert_eq!(
+            Transform::from_rows([
+                [f64::INFINITY, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ]),
+            Err(SceneError::InvalidTransform)
+        );
+        let collapsed = Transform::from_rows([
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ])
+        .unwrap();
+        assert_eq!(collapsed.inverse(), Err(SceneError::SingularTransform));
+    }
+
+    #[test]
+    fn scene_rejects_a_root_layer_with_a_parent() {
+        let stray = Layer::new(LayerId::new(9), "Stray", Some(LayerId::new(1)));
+        assert_eq!(
+            Scene::new(stray),
+            Err(SceneError::MissingLayerParent(LayerId::new(1)))
+        );
+    }
+
+    #[test]
+    fn layer_catalogue_rejects_duplicates_bad_names_and_missing_parents() {
+        let mut scene = scene();
+        scene
+            .add_layer(Layer::new(LayerId::new(2), "Detail", Some(LayerId::new(1))))
+            .unwrap();
+        assert_eq!(
+            scene.add_layer(Layer::new(LayerId::new(3), "Detail", Some(LayerId::new(1)))),
+            Err(SceneError::DuplicateName)
+        );
+        // The same name is free under a different parent.
+        scene
+            .add_layer(Layer::new(LayerId::new(3), "Detail", Some(LayerId::new(2))))
+            .unwrap();
+        assert_eq!(
+            scene.add_layer(Layer::new(LayerId::new(2), "Other", Some(LayerId::new(1)))),
+            Err(SceneError::DuplicateId)
+        );
+        assert_eq!(
+            scene.add_layer(Layer::new(
+                LayerId::new(4),
+                "Orphan",
+                Some(LayerId::new(99))
+            )),
+            Err(SceneError::MissingLayerParent(LayerId::new(99)))
+        );
+        assert_eq!(
+            scene.add_layer(Layer::new(LayerId::new(5), "   ", None)),
+            Err(SceneError::InvalidName)
+        );
+        assert_eq!(
+            scene.set_current_layer(LayerId::new(99)),
+            Err(SceneError::MissingLayer(LayerId::new(99)))
+        );
+        scene.set_current_layer(LayerId::new(2)).unwrap();
+        assert_eq!(scene.current_layer(), LayerId::new(2));
+    }
+
+    #[test]
+    fn create_object_rejects_duplicate_ids_and_blank_names() {
+        let mut scene = scene();
+        scene.create_object(object(2, "Body", 1)).unwrap();
+        assert_eq!(
+            scene.create_object(object(2, "Arm", 1)),
+            Err(SceneError::DuplicateId)
+        );
+        assert_eq!(
+            scene.create_object(object(3, "", 1)),
+            Err(SceneError::InvalidName)
+        );
+        assert_eq!(
+            scene.create_object(object(3, " \t ", 1)),
+            Err(SceneError::InvalidName)
+        );
+        assert_eq!(scene.objects().len(), 1);
+    }
+
+    #[test]
+    fn duplicate_object_names_are_rejected_only_among_siblings() {
+        let mut scene = scene();
+        scene.create_object(object(2, "Body", 1)).unwrap();
+        scene.create_object(object(3, "Arm", 1)).unwrap();
+        scene.create_object(object(4, "Hand", 1)).unwrap();
+        scene
+            .reparent_object(
+                ObjectId::new(3),
+                Some(ObjectId::new(2)),
+                ReparentMode::KeepLocal,
+            )
+            .unwrap();
+
+        // The freed root name is available again.
+        scene.create_object(object(5, "Arm", 1)).unwrap();
+        // But it may not join a parent that already has an "Arm".
+        assert_eq!(
+            scene.reparent_object(
+                ObjectId::new(5),
+                Some(ObjectId::new(2)),
+                ReparentMode::KeepLocal
+            ),
+            Err(SceneError::DuplicateName)
+        );
+        assert_eq!(scene.object(ObjectId::new(5)).unwrap().parent(), None);
+        // The same name may coexist under a different parent.
+        scene
+            .reparent_object(
+                ObjectId::new(5),
+                Some(ObjectId::new(4)),
+                ReparentMode::KeepLocal,
+            )
+            .unwrap();
+        assert_eq!(
+            scene.object(ObjectId::new(5)).unwrap().parent(),
+            Some(ObjectId::new(4))
+        );
+    }
+
+    #[test]
+    fn renames_stay_sibling_unique_and_may_keep_their_own_name() {
+        let mut scene = scene();
+        scene.create_object(object(2, "Body", 1)).unwrap();
+        scene.create_object(object(3, "Arm", 1)).unwrap();
+
+        // Keeping your own name is allowed.
+        scene.rename_object(ObjectId::new(3), "Arm").unwrap();
+        // A sibling's name is not.
+        assert_eq!(
+            scene.rename_object(ObjectId::new(3), "Body"),
+            Err(SceneError::DuplicateName)
+        );
+        assert_eq!(scene.object(ObjectId::new(3)).unwrap().name(), "Arm");
+        assert_eq!(
+            scene.rename_object(ObjectId::new(3), "   "),
+            Err(SceneError::InvalidName)
+        );
+        assert_eq!(
+            scene.rename_object(ObjectId::new(99), "Ghost"),
+            Err(SceneError::MissingObject(ObjectId::new(99)))
+        );
+
+        // Once the object moves, the former sibling's name becomes free.
+        scene
+            .reparent_object(
+                ObjectId::new(3),
+                Some(ObjectId::new(2)),
+                ReparentMode::KeepLocal,
+            )
+            .unwrap();
+        scene.rename_object(ObjectId::new(3), "Body").unwrap();
+        assert_eq!(scene.object(ObjectId::new(3)).unwrap().name(), "Body");
+    }
+
+    #[test]
+    fn keep_world_reparent_survives_a_round_trip_through_the_root() {
+        let mut scene = scene();
+        let mut parent = object(2, "Parent", 1);
+        parent.set_local_transform(
+            scale_uniform(2.0)
+                .concat(rotate_z_90())
+                .unwrap()
+                .concat(Transform::translation(10.0, 0.0, 0.0).unwrap())
+                .unwrap(),
+        );
+        scene.create_object(parent).unwrap();
+        let mut child = object(3, "Child", 1);
+        let child_local = Transform::translation(3.0, 0.0, 1.0).unwrap();
+        child.set_local_transform(child_local);
+        scene.create_object(child).unwrap();
+        scene
+            .reparent_object(
+                ObjectId::new(3),
+                Some(ObjectId::new(2)),
+                ReparentMode::KeepLocal,
+            )
+            .unwrap();
+
+        // Unparenting keeps the world transform: it becomes the local one.
+        let world = scene.world_transform(ObjectId::new(3)).unwrap();
+        scene
+            .reparent_object(ObjectId::new(3), None, ReparentMode::KeepWorld)
+            .unwrap();
+        assert_transform_close(
+            scene.object(ObjectId::new(3)).unwrap().local_transform(),
+            world,
+        );
+        assert_point_close(translation_of(world), [0.0, 26.0, 2.0]);
+
+        // Re-parenting compensates back to the original local channels.
+        scene
+            .reparent_object(
+                ObjectId::new(3),
+                Some(ObjectId::new(2)),
+                ReparentMode::KeepWorld,
+            )
+            .unwrap();
+        assert_transform_close(
+            scene.object(ObjectId::new(3)).unwrap().local_transform(),
+            child_local,
+        );
+    }
+
+    #[test]
+    fn keep_world_reparent_compensates_the_whole_ancestor_chain() {
+        let mut scene = scene();
+        let mut grand = object(2, "Grand", 1);
+        grand.set_local_transform(Transform::translation(1.0, 0.0, 0.0).unwrap());
+        scene.create_object(grand).unwrap();
+        let mut parent = object(3, "Parent", 1);
+        parent.set_local_transform(Transform::translation(2.0, 0.0, 0.0).unwrap());
+        scene.create_object(parent).unwrap();
+        let mut child = object(4, "Child", 1);
+        child.set_local_transform(Transform::translation(0.0, 3.0, 0.0).unwrap());
+        scene.create_object(child).unwrap();
+        scene
+            .reparent_object(
+                ObjectId::new(3),
+                Some(ObjectId::new(2)),
+                ReparentMode::KeepLocal,
+            )
+            .unwrap();
+        scene
+            .reparent_object(
+                ObjectId::new(4),
+                Some(ObjectId::new(3)),
+                ReparentMode::KeepLocal,
+            )
+            .unwrap();
+        assert_point_close(
+            translation_of(scene.world_transform(ObjectId::new(4)).unwrap()),
+            [3.0, 3.0, 0.0],
+        );
+
+        scene
+            .reparent_object(
+                ObjectId::new(4),
+                Some(ObjectId::new(2)),
+                ReparentMode::KeepWorld,
+            )
+            .unwrap();
+        let child = scene.object(ObjectId::new(4)).unwrap();
+        assert_eq!(child.parent(), Some(ObjectId::new(2)));
+        assert_point_close(translation_of(child.local_transform()), [2.0, 3.0, 0.0]);
+        assert_point_close(
+            translation_of(scene.world_transform(ObjectId::new(4)).unwrap()),
+            [3.0, 3.0, 0.0],
+        );
+    }
+
+    #[test]
+    fn keep_local_reparent_moves_the_world_with_the_new_parent() {
+        let mut scene = scene();
+        let mut anchor = object(2, "Anchor", 1);
+        anchor.set_local_transform(Transform::translation(10.0, 0.0, 0.0).unwrap());
+        scene.create_object(anchor).unwrap();
+        let mut child = object(3, "Child", 1);
+        child.set_local_transform(Transform::translation(1.0, 0.0, 0.0).unwrap());
+        scene.create_object(child).unwrap();
+
+        scene
+            .reparent_object(
+                ObjectId::new(3),
+                Some(ObjectId::new(2)),
+                ReparentMode::KeepLocal,
+            )
+            .unwrap();
+        let child = scene.object(ObjectId::new(3)).unwrap();
+        assert_transform_close(
+            child.local_transform(),
+            Transform::translation(1.0, 0.0, 0.0).unwrap(),
+        );
+        assert_point_close(
+            translation_of(scene.world_transform(ObjectId::new(3)).unwrap()),
+            [11.0, 0.0, 0.0],
+        );
+    }
+
+    #[test]
+    fn reparent_rejects_cycles_at_every_depth_and_keeps_state() {
+        let mut scene = scene();
+        scene.create_object(object(2, "A", 1)).unwrap();
+        scene.create_object(object(3, "B", 1)).unwrap();
+        scene.create_object(object(4, "C", 1)).unwrap();
+        scene
+            .reparent_object(
+                ObjectId::new(3),
+                Some(ObjectId::new(2)),
+                ReparentMode::KeepLocal,
+            )
+            .unwrap();
+        scene
+            .reparent_object(
+                ObjectId::new(4),
+                Some(ObjectId::new(3)),
+                ReparentMode::KeepLocal,
+            )
+            .unwrap();
+
+        // A -> B -> C: re-parenting A under itself, its child or its
+        // grandchild all close a cycle and must change nothing.
+        for target in [ObjectId::new(2), ObjectId::new(3), ObjectId::new(4)] {
+            assert_eq!(
+                scene.reparent_object(ObjectId::new(2), Some(target), ReparentMode::KeepLocal),
+                Err(SceneError::HierarchyCycle)
+            );
+        }
+        assert_eq!(scene.object(ObjectId::new(2)).unwrap().parent(), None);
+        assert_eq!(
+            scene.object(ObjectId::new(3)).unwrap().parent(),
+            Some(ObjectId::new(2))
+        );
+        assert_eq!(
+            scene.object(ObjectId::new(4)).unwrap().parent(),
+            Some(ObjectId::new(3))
+        );
+    }
+
+    #[test]
+    fn reparent_reports_missing_objects_and_leaves_the_scene_untouched() {
+        let mut scene = scene();
+        scene.create_object(object(2, "A", 1)).unwrap();
+        scene.create_object(object(3, "B", 1)).unwrap();
+        let before = scene.object(ObjectId::new(3)).unwrap().clone();
+
+        assert_eq!(
+            scene.reparent_object(
+                ObjectId::new(99),
+                Some(ObjectId::new(2)),
+                ReparentMode::KeepLocal
+            ),
+            Err(SceneError::MissingObject(ObjectId::new(99)))
+        );
+        assert_eq!(
+            scene.reparent_object(
+                ObjectId::new(3),
+                Some(ObjectId::new(99)),
+                ReparentMode::KeepWorld
+            ),
+            Err(SceneError::MissingObject(ObjectId::new(99)))
+        );
+        assert_eq!(
+            scene.world_transform(ObjectId::new(99)),
+            Err(SceneError::MissingObject(ObjectId::new(99)))
+        );
+        assert_eq!(scene.object(ObjectId::new(3)).unwrap(), &before);
+    }
+
+    #[test]
+    fn reparenting_to_the_current_parent_is_a_no_op() {
+        let mut scene = scene();
+        scene.create_object(object(2, "Parent", 1)).unwrap();
+        let mut child = object(3, "Child", 1);
+        child.set_local_transform(Transform::translation(7.0, 0.0, 0.0).unwrap());
+        scene.create_object(child).unwrap();
+        scene
+            .reparent_object(
+                ObjectId::new(3),
+                Some(ObjectId::new(2)),
+                ReparentMode::KeepLocal,
+            )
+            .unwrap();
+        let before = scene.object(ObjectId::new(3)).unwrap().clone();
+
+        scene
+            .reparent_object(
+                ObjectId::new(3),
+                Some(ObjectId::new(2)),
+                ReparentMode::KeepWorld,
+            )
+            .unwrap();
+        assert_eq!(scene.object(ObjectId::new(3)).unwrap(), &before);
+    }
+
+    #[test]
+    fn keep_world_reparent_rejects_parents_with_singular_worlds() {
+        let mut scene = scene();
+        let mut singular = object(2, "Singular", 1);
+        singular.set_local_transform(
+            Transform::from_rows([
+                [0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0],
+            ])
+            .unwrap(),
+        );
+        scene.create_object(singular).unwrap();
+        let mut middle = object(3, "Middle", 1);
+        middle.set_local_transform(Transform::translation(1.0, 0.0, 0.0).unwrap());
+        scene.create_object(middle).unwrap();
+        scene
+            .reparent_object(
+                ObjectId::new(3),
+                Some(ObjectId::new(2)),
+                ReparentMode::KeepLocal,
+            )
+            .unwrap();
+        scene.create_object(object(4, "Mover", 1)).unwrap();
+
+        // The parent's own transform is regular, but its world is collapsed
+        // by an ancestor, so the compensation has no inverse to use.
+        assert_eq!(
+            scene.reparent_object(
+                ObjectId::new(4),
+                Some(ObjectId::new(3)),
+                ReparentMode::KeepWorld
+            ),
+            Err(SceneError::SingularTransform)
+        );
+        assert_eq!(scene.object(ObjectId::new(4)).unwrap().parent(), None);
+    }
+
+    #[test]
+    fn objects_keep_exactly_one_existing_layer_across_edits() {
+        let mut scene = scene();
+        scene
+            .add_layer(Layer::new(LayerId::new(2), "Work", Some(LayerId::new(1))))
+            .unwrap();
+        scene.create_object(object(2, "Body", 1)).unwrap();
+        scene.create_object(object(3, "Arm", 1)).unwrap();
+        scene
+            .reparent_object(
+                ObjectId::new(3),
+                Some(ObjectId::new(2)),
+                ReparentMode::KeepLocal,
+            )
+            .unwrap();
+        scene.rename_object(ObjectId::new(3), "Elbow").unwrap();
+        assert_every_object_has_existing_layer(&scene);
+
+        scene
+            .set_object_layer(ObjectId::new(3), LayerId::new(2))
+            .unwrap();
+        assert_eq!(
+            scene.object(ObjectId::new(3)).unwrap().layer(),
+            LayerId::new(2)
+        );
+
+        // A missing layer or object is refused and the old layer stays.
+        assert_eq!(
+            scene.set_object_layer(ObjectId::new(3), LayerId::new(99)),
+            Err(SceneError::MissingLayer(LayerId::new(99)))
+        );
+        assert_eq!(
+            scene.set_object_layer(ObjectId::new(99), LayerId::new(2)),
+            Err(SceneError::MissingObject(ObjectId::new(99)))
+        );
+        assert_eq!(
+            scene.object(ObjectId::new(3)).unwrap().layer(),
+            LayerId::new(2)
+        );
+
+        // Renames and re-parents never disturb the layer.
+        scene
+            .reparent_object(ObjectId::new(3), None, ReparentMode::KeepLocal)
+            .unwrap();
+        scene.rename_object(ObjectId::new(3), "Armature").unwrap();
+        assert_eq!(
+            scene.object(ObjectId::new(3)).unwrap().layer(),
+            LayerId::new(2)
+        );
+        assert_every_object_has_existing_layer(&scene);
+    }
+
+    #[test]
+    fn restrictive_layer_flags_combine_across_the_chain() {
+        let mut scene = scene();
+        scene
+            .add_layer(Layer::new(LayerId::new(2), "Mid", Some(LayerId::new(1))))
+            .unwrap();
+        scene
+            .add_layer(Layer::new(LayerId::new(3), "Leaf", Some(LayerId::new(2))))
+            .unwrap();
+        scene.create_object(object(2, "Part", 3)).unwrap();
+
+        scene
+            .set_layer_flags(
+                LayerId::new(1),
+                LayerFlags {
+                    renderable: false,
+                    ..LayerFlags::default()
+                },
+            )
+            .unwrap();
+        scene
+            .set_layer_flags(
+                LayerId::new(2),
+                LayerFlags {
+                    selectable: false,
+                    ..LayerFlags::default()
+                },
+            )
+            .unwrap();
+
+        let effective = scene.effective_layer_flags(LayerId::new(3)).unwrap();
+        assert!(!effective.renderable);
+        assert!(!effective.selectable);
+        assert!(effective.visible);
+        assert!(!scene.is_object_renderable(ObjectId::new(2)).unwrap());
+        assert!(!scene.is_object_selectable(ObjectId::new(2)).unwrap());
+        assert!(scene.is_object_visible(ObjectId::new(2)).unwrap());
+        assert_eq!(
+            scene.effective_layer_flags(LayerId::new(99)),
+            Err(SceneError::MissingLayer(LayerId::new(99)))
+        );
+
+        // The object's own switch applies on top of the inherited flags.
+        scene
+            .object_mut(ObjectId::new(2))
+            .unwrap()
+            .set_visible(false);
+        assert!(!scene.is_object_visible(ObjectId::new(2)).unwrap());
+    }
+
+    #[test]
+    fn display_mode_inherits_until_a_deeper_layer_overrides_it() {
+        let mut scene = scene();
+        scene
+            .add_layer(Layer::new(
+                LayerId::new(2),
+                "Reference",
+                Some(LayerId::new(1)),
+            ))
+            .unwrap();
+        scene
+            .set_layer_flags(
+                LayerId::new(2),
+                LayerFlags {
+                    display_mode: DisplayMode::Reference,
+                    ..LayerFlags::default()
+                },
+            )
+            .unwrap();
+        scene
+            .add_layer(Layer::new(LayerId::new(3), "Detail", Some(LayerId::new(2))))
+            .unwrap();
+
+        // A child left in Normal mode still shows the inherited mode.
+        assert_eq!(
+            scene
+                .effective_layer_flags(LayerId::new(3))
+                .unwrap()
+                .display_mode,
+            DisplayMode::Reference
+        );
+        // A deeper explicit mode overrides the inherited one.
+        scene
+            .set_layer_flags(
+                LayerId::new(3),
+                LayerFlags {
+                    display_mode: DisplayMode::Wire,
+                    ..LayerFlags::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            scene
+                .effective_layer_flags(LayerId::new(3))
+                .unwrap()
+                .display_mode,
+            DisplayMode::Wire
+        );
+    }
+
+    #[test]
+    fn parent_layer_visibility_restricts_descendants_two_levels_deep() {
+        let mut scene = scene();
+        scene
+            .add_layer(Layer::new(LayerId::new(2), "Hidden", Some(LayerId::new(1))))
+            .unwrap();
+        scene
+            .set_layer_flags(
+                LayerId::new(2),
+                LayerFlags {
+                    visible: false,
+                    ..LayerFlags::default()
+                },
+            )
+            .unwrap();
+        scene
+            .add_layer(Layer::new(LayerId::new(3), "Detail", Some(LayerId::new(2))))
+            .unwrap();
+        scene.create_object(object(2, "Part", 3)).unwrap();
+
+        assert!(!scene.is_object_visible(ObjectId::new(2)).unwrap());
+        assert!(!scene.is_object_selectable(ObjectId::new(2)).unwrap());
+        assert!(scene.is_object_renderable(ObjectId::new(2)).unwrap());
+        assert!(
+            scene
+                .effective_layer_flags(LayerId::new(1))
+                .unwrap()
+                .visible
+        );
+    }
+
+    #[test]
+    fn component_selection_sets_bind_to_component_ids() {
+        let mut scene = scene();
+        scene
+            .create_object(SceneObject::new(
+                ObjectId::new(2),
+                "Mesh",
+                ObjectKind::Mesh,
+                Some(ObjectDataId::new(7)),
+                LayerId::new(1),
+            ))
+            .unwrap();
+        scene
+            .add_selection_set(SelectionSet::components(
+                SelectionSetId::new(3),
+                "Corners",
+                ObjectId::new(2),
+                BTreeSet::from([ComponentId::new(90), ComponentId::new(41)]),
+            ))
+            .unwrap();
+        let SelectionSetMembers::Components {
+            object: object_id,
+            components,
+        } = scene.selection_sets()[&SelectionSetId::new(3)].members()
+        else {
+            panic!("expected component members");
+        };
+        assert_eq!(object_id, &ObjectId::new(2));
+        // The set stores the component identifiers themselves, ordered.
+        assert_eq!(
+            components,
+            &BTreeSet::from([ComponentId::new(41), ComponentId::new(90)])
+        );
+
+        // A second set on the same object holds its own components.
+        scene
+            .add_selection_set(SelectionSet::components(
+                SelectionSetId::new(4),
+                "Seams",
+                ObjectId::new(2),
+                BTreeSet::from([ComponentId::new(7)]),
+            ))
+            .unwrap();
+        let SelectionSetMembers::Components { components, .. } =
+            scene.selection_sets()[&SelectionSetId::new(4)].members()
+        else {
+            panic!("expected component members");
+        };
+        assert_eq!(components, &BTreeSet::from([ComponentId::new(7)]));
+    }
+
+    #[test]
+    fn component_selection_sets_require_a_mesh_object() {
+        let mut scene = scene();
+        scene
+            .create_object(SceneObject::new(
+                ObjectId::new(2),
+                "Subdiv",
+                ObjectKind::SubdivisionMesh,
+                None,
+                LayerId::new(1),
+            ))
+            .unwrap();
+        scene.create_object(object(3, "Empty", 1)).unwrap();
+        let corners = BTreeSet::from([ComponentId::new(1)]);
+
+        scene
+            .add_selection_set(SelectionSet::components(
+                SelectionSetId::new(4),
+                "Subdiv corners",
+                ObjectId::new(2),
+                corners.clone(),
+            ))
+            .unwrap();
+        assert_eq!(
+            scene.add_selection_set(SelectionSet::components(
+                SelectionSetId::new(5),
+                "Empty corners",
+                ObjectId::new(3),
+                corners,
+            )),
+            Err(SceneError::SelectionSetRequiresMesh)
+        );
+        assert_eq!(
+            scene.add_selection_set(SelectionSet::components(
+                SelectionSetId::new(5),
+                "Ghost corners",
+                ObjectId::new(99),
+                BTreeSet::new(),
+            )),
+            Err(SceneError::MissingObject(ObjectId::new(99)))
+        );
+    }
+
+    #[test]
+    fn object_selection_sets_validate_ids_names_and_members() {
+        let mut scene = scene();
+        scene.create_object(object(2, "Body", 1)).unwrap();
+        scene
+            .add_selection_set(SelectionSet::objects(
+                SelectionSetId::new(3),
+                "Set",
+                BTreeSet::from([ObjectId::new(2)]),
+            ))
+            .unwrap();
+
+        assert_eq!(
+            scene.add_selection_set(SelectionSet::objects(
+                SelectionSetId::new(3),
+                "Other",
+                BTreeSet::from([ObjectId::new(2)]),
+            )),
+            Err(SceneError::DuplicateId)
+        );
+        assert_eq!(
+            scene.add_selection_set(SelectionSet::objects(
+                SelectionSetId::new(4),
+                "Set",
+                BTreeSet::from([ObjectId::new(2)]),
+            )),
+            Err(SceneError::DuplicateName)
+        );
+        assert_eq!(
+            scene.add_selection_set(SelectionSet::objects(
+                SelectionSetId::new(4),
+                "   ",
+                BTreeSet::from([ObjectId::new(2)]),
+            )),
+            Err(SceneError::InvalidName)
+        );
+        assert_eq!(
+            scene.add_selection_set(SelectionSet::objects(
+                SelectionSetId::new(4),
+                "Ghost set",
+                BTreeSet::from([ObjectId::new(99)]),
+            )),
+            Err(SceneError::MissingObject(ObjectId::new(99)))
+        );
+        let SelectionSetMembers::Objects(members) =
+            scene.selection_sets()[&SelectionSetId::new(3)].members()
+        else {
+            panic!("expected object members");
+        };
+        assert_eq!(members, &BTreeSet::from([ObjectId::new(2)]));
+    }
 }
