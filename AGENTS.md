@@ -8,7 +8,8 @@ Renders through RenderBuilder over the Arc Scene contract.
 
 ## Status and where to start
 
-Design phase: no code and no builds exist. Read in this order: [docs/README.md](docs/README.md),
+Implementation has started with the headless `meshbuilder-model` scene foundation. Read in this
+order: [docs/README.md](docs/README.md),
 [vision](docs/product/vision.md), [capability index](docs/product/capabilities/README.md),
 [architecture overview](docs/architecture/overview.md), [evaluation](docs/architecture/evaluation.md),
 [domain model](docs/architecture/domain-model.md), [roadmap](docs/roadmap.md).
@@ -28,7 +29,7 @@ xtask/                        workspace tasks
 
 ## Commands
 
-No build exists yet. Once code lands, these apply:
+Available workspace checks:
 
 - `cargo fmt --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
