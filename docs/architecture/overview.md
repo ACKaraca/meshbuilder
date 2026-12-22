@@ -50,6 +50,29 @@ graph TD
   model --> L0
 ```
 
+## Implemented so far
+
+- **Objects.** A scene object (`meshbuilder.object`) has a name, a position, three angles applied
+  about X, Y and Z in this order, three scale factors and a parent, which is its owner in the
+  document. It refers to a mesh (`meshbuilder.mesh`), which several objects can share. Deleting the
+  last object of a mesh deletes the mesh.
+- **Mesh.** A mesh is a box, plane, cylinder or sphere with its parameters, or an edited polygon
+  mesh. Vertices and faces carry 128-bit identifiers. Those of a primitive derive from the mesh and
+  the place of the component, so another size keeps them; the first edit of a primitive drops the
+  parameters and keeps the identifiers. An operation derives the identifiers of new components from
+  the operation and the components they come from, and leaves those it does not touch alone.
+- **Commands.** `meshbuilder.primitive.create`; `meshbuilder.object.instance`, `transform`,
+  `parent`, `set_field` and `delete`; `meshbuilder.mesh.extrude_faces`, `inset_faces` and the query
+  `faces`; `meshbuilder.file.export_mesh`. A number without a unit is in meters or radians.
+- **Export.** OBJ and STL hold triangles; faces with more corners are triangulated, and the loss
+  report counts them.
+- **Applications.** `meshbuilder-cli` runs the shared subcommands of the suite. `meshbuilder` shows
+  the scene shaded with its edges, the scene list, the property grid and the command line.
+
+Edited geometry is one value of the mesh object. The chunked assets of
+[ADR-0006](../adr/0006-dense-geometry-as-chunked-assets.md), modifiers, import and picking of
+vertices, edges and faces are not implemented.
+
 ## Use of `arc-core`
 
 | Crate | Used for |

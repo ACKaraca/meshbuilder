@@ -1,0 +1,26 @@
+[package]
+name = "meshbuilder-commands"
+description = "The command set of MeshBuilder: primitives, scene objects and polygon operations as validated commands."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+arc-base = { workspace = true }
+arc-command = { workspace = true, features = ["headless"] }
+arc-doc = { workspace = true, features = ["package"] }
+meshbuilder-io = { path = "../meshbuilder-io" }
+meshbuilder-model = { path = "../meshbuilder-model" }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+arc-io-mesh = { workspace = true }
+arc-mesh = { workspace = true }
+
+[lints]
+workspace = true

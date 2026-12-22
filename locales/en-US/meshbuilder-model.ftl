@@ -1,0 +1,18 @@
+# Messages of the errors of meshbuilder-model. Identifiers are registered in
+# crates/meshbuilder-model/src/error.rs.
+
+mb-model-mesh-invalid = The mesh is damaged: a face or a vertex breaks a rule of its structure.
+mb-model-limit-exceeded = The mesh would hold more { $what } than allowed.
+mb-model-ids-exhausted = No free identifier was found for a new vertex or face.
+mb-model-component-id-invalid = This is not a vertex or face identifier.
+mb-model-face-not-found = The mesh has no face { $face }.
+mb-model-face-degenerate = The face { $face } has no area or no usable corner, so it cannot be edited.
+mb-model-distance-invalid = The distance must be a number other than zero; an inset needs a positive one.
+mb-model-inset-too-large = The inset is too large for the face { $face }.
+mb-model-shape-fields = The sizes do not fit the shape; sizes are positive and at most 1,000,000 m.
+mb-model-scale-zero = The scale factors must be numbers other than zero, at most 1,000,000.
+mb-model-transform-out-of-range = The object would lie too far away or become too large.
+mb-model-transform-sheared = The object would be skewed below this parent, which its position, rotation and scale cannot express.
+mb-model-hierarchy-cycle = An object cannot be placed below itself.
+mb-model-hierarchy-too-deep = The scene hierarchy can be at most { $max } levels deep.
+mb-model-wrong-type = The command does not work on an object of this type.

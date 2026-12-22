@@ -1,0 +1,323 @@
+//! The commands on a document: what they change, what they refuse and that undo brings back
+//! exactly what was there.
+
+#![allow(clippy::unwrap_used, reason = "tests")]
+
+mod common;
+
+use arc_base::Limits;
+use arc_base::math::Point3;
+use arc_command::UndoBehavior;
+use arc_doc::compare;
+use common::{Env, id};
+use meshbuilder_commands::mesh::{EXTRUDE, FACES, INSET};
+use meshbuilder_commands::object::{CREATE, DELETE, INSTANCE, PARENT, SET_FIELD, TRANSFORM};
+use meshbuilder_io::EXPORT_MESH;
+use meshbuilder_model::scene::{self, MESH, OBJECT, SceneObject};
+use serde_json::{Value, json};
+
+/// The identifier of the face of `object` whose normal points up.
+fn top(env: &mut Env, object: &Value) -> Value {
+    let faces = env.run(FACES, json!({"id": object}));
+    let found = faces["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["normal"][2].as_f64().unwrap() > 0.999)
+        .unwrap();
+    found["id"].clone()
+}
+
+fn count(env: &Env, key: &str) -> usize {
+    env.snapshot().iter_type(key).unwrap().count()
+}
+
+/// PB-05: every undoable command has a case here, and undo and redo give identical documents.
+#[test]
+fn undo_and_redo_restore_every_command_exactly() {
+    let mut env = Env::new();
+    let a = env.run(CREATE, json!({"shape": "box"}));
+    let b = env.run(CREATE, json!({"shape": "sphere", "position": [3, 0, 0]}));
+    let face = top(&mut env, &a["id"]);
+    env.run(PARENT, json!({"id": b["id"], "parent": a["id"]}));
+    let cases = [
+        (CREATE, json!({"shape": "cylinder"})),
+        (INSTANCE, json!({"id": a["id"], "offset": [2, 0, 0]})),
+        (
+            TRANSFORM,
+            json!({"id": a["id"], "translation": [1, 2, 3], "rotation": ["30 deg", 0, 1], "scale": [1, 2, -1]}),
+        ),
+        (PARENT, json!({"id": b["id"]})),
+        (
+            SET_FIELD,
+            json!({"objects": [a["mesh"]], "field": "width", "value": "3 m"}),
+        ),
+        (
+            EXTRUDE,
+            json!({"id": a["id"], "faces": [face], "distance": 1}),
+        ),
+        (
+            INSET,
+            json!({"id": a["id"], "faces": [face], "distance": "10 cm"}),
+        ),
+        (DELETE, json!({"objects": [a["id"]]})),
+    ];
+    let undoable: Vec<String> = env
+        .commands
+        .iter()
+        .filter(|spec| spec.undo() == UndoBehavior::Undoable)
+        .map(|spec| spec.id().to_owned())
+        .collect();
+    for command in &undoable {
+        assert!(
+            cases.iter().any(|(c, _)| c == command),
+            "{command} has no case"
+        );
+    }
+    for (command, params) in cases {
+        let before = env.snapshot();
+        env.run(command, params);
+        let after = env.snapshot();
+        assert!(!compare(&before, &after).is_empty(), "{command}");
+        assert!(env.document.undo().wait().unwrap().value);
+        assert!(compare(&before, &env.snapshot()).is_empty(), "{command}");
+        assert!(env.document.redo().wait().unwrap().value);
+        assert!(compare(&after, &env.snapshot()).is_empty(), "{command}");
+        assert!(env.document.undo().wait().unwrap().value);
+    }
+}
+
+#[test]
+fn an_edit_keeps_the_identifiers_of_the_primitive_and_shows_on_every_instance() {
+    let mut env = Env::new();
+    let a = env.run(CREATE, json!({"shape": "box", "height": "2 m"}));
+    let b = env.run(INSTANCE, json!({"id": a["id"], "offset": [5, 0, 0]}));
+    assert_eq!((count(&env, OBJECT), count(&env, MESH)), (2, 1));
+    let before = env.run(FACES, json!({"id": a["id"]}));
+    let face = top(&mut env, &a["id"]);
+    env.run(
+        INSET,
+        json!({"id": a["id"], "faces": [face], "distance": 0.2}),
+    );
+    env.run(
+        EXTRUDE,
+        json!({"id": b["id"], "faces": [face], "distance": 1}),
+    );
+    let after = env.run(FACES, json!({"id": a["id"]}));
+    assert_eq!(after, env.run(FACES, json!({"id": b["id"]})));
+    assert_eq!(
+        (after["total"].as_u64(), after["border_edges"].as_u64()),
+        (Some(14), Some(0))
+    );
+    for face in before["faces"].as_array().unwrap() {
+        let same = after["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == face["id"]);
+        assert_eq!(
+            same.unwrap() == face,
+            face["normal"][2].as_f64().unwrap() < 0.999
+        );
+    }
+    assert_eq!(top(&mut env, &a["id"]), face);
+    // The parameters are gone with the first edit.
+    let width = json!({"objects": [a["mesh"]], "field": "width", "value": "2"});
+    assert_eq!(env.code(SET_FIELD, width), "mb.model.shape_fields");
+    // The mesh goes with its last user.
+    env.run(DELETE, json!({"objects": [a["id"]]}));
+    assert_eq!((count(&env, OBJECT), count(&env, MESH)), (1, 1));
+    env.run(DELETE, json!({"objects": [b["id"]]}));
+    assert!(env.snapshot().is_empty());
+}
+
+#[test]
+fn parenting_keeps_the_place_in_the_scene_and_refuses_cycles() {
+    let mut env = Env::new();
+    let ids: Vec<Value> = (0..3)
+        .map(|n| {
+            let made = env.run(CREATE, json!({"shape": "box", "position": [n, 0, 0]}));
+            made["id"].clone()
+        })
+        .collect();
+    let turned = json!({"id": ids[0], "rotation": [0, 0, "90 deg"], "scale": [2, 2, 2]});
+    env.run(TRANSFORM, turned);
+    let world = |env: &Env, n: usize| {
+        let matrix = scene::world_matrix(&env.snapshot(), id(&ids[n])).unwrap();
+        matrix.point(&Point3::new(1.0, 2.0, 3.0))
+    };
+    let before = world(&env, 1);
+    env.run(PARENT, json!({"id": ids[1], "parent": ids[0]}));
+    assert!((world(&env, 1) - before).norm() < 1e-9);
+    env.run(
+        PARENT,
+        json!({"id": ids[2], "parent": ids[1], "keep_world": false}),
+    );
+    assert!((world(&env, 2) - Point3::new(1.0, 2.0, 3.0)).norm() > 1.0);
+    for child in [&ids[0], &ids[1]] {
+        let cycle = json!({"id": child, "parent": ids[2]});
+        assert_eq!(env.code(PARENT, cycle), "mb.model.hierarchy_cycle");
+    }
+    let itself = json!({"id": ids[0], "parent": ids[0]});
+    assert_eq!(env.code(PARENT, itself), "mb.model.hierarchy_cycle");
+    // Deleting the top takes everything below along, meshes included.
+    env.run(DELETE, json!({"objects": [ids[0]]}));
+    assert!(env.snapshot().is_empty());
+}
+
+#[test]
+fn the_hierarchy_has_a_greatest_depth() {
+    let mut env = Env::new();
+    let mut parent = Value::Null;
+    let mut last = Ok(Value::Null);
+    for _ in 0..=scene::MAX_DEPTH + 1 {
+        let object = env.run(CREATE, json!({"shape": "plane"}))["id"].clone();
+        last = env.invoke(PARENT, json!({"id": object, "parent": parent}));
+        parent = object;
+    }
+    assert_eq!(last.unwrap_err().code(), "mb.model.hierarchy_too_deep");
+}
+
+#[test]
+fn siblings_have_different_names() {
+    let mut env = Env::new();
+    let made: Vec<Value> = (0..3)
+        .map(|_| env.run(CREATE, json!({"shape": "box"})))
+        .collect();
+    let name = |env: &Env, n: usize| {
+        let object = SceneObject::of(&env.snapshot(), id(&made[n]["id"])).unwrap();
+        object.name
+    };
+    assert_eq!([0, 1, 2].map(|n| name(&env, n)), ["Box", "Box 2", "Box 3"]);
+    let set =
+        |n: usize, to: &str| json!({"objects": [made[n]["id"]], "field": "name", "value": to});
+    env.run(SET_FIELD, set(1, "Box"));
+    assert_eq!(name(&env, 1), "Box 2");
+    // Below another parent the name is free, and taken again on the way back.
+    env.run(
+        PARENT,
+        json!({"id": made[1]["id"], "parent": made[0]["id"]}),
+    );
+    env.run(SET_FIELD, set(1, "Box"));
+    assert_eq!(name(&env, 1), "Box");
+    env.run(PARENT, json!({"id": made[1]["id"]}));
+    assert_eq!(name(&env, 1), "Box 2");
+}
+
+#[test]
+fn values_that_do_not_fit_are_refused() {
+    let mut env = Env::new();
+    let made = env.run(CREATE, json!({"shape": "box"}));
+    let (object, mesh) = (&made["id"], &made["mesh"]);
+    let set = |target: &Value, field: &str, value: Value| json!({"objects": [target], "field": field, "value": value});
+    for (command, params, code) in [
+        (
+            CREATE,
+            json!({"shape": "box", "radius": 1}),
+            "mb.model.shape_fields",
+        ),
+        (
+            CREATE,
+            json!({"shape": "box", "width": 0}),
+            "doc.value.out_of_range",
+        ),
+        (
+            CREATE,
+            json!({"shape": "sphere", "segments": 2}),
+            "doc.value.out_of_range",
+        ),
+        (
+            TRANSFORM,
+            json!({"id": object, "scale": [1, 0, 1]}),
+            "mb.model.scale_zero",
+        ),
+        (TRANSFORM, json!({"id": mesh}), "mb.model.wrong_type"),
+        (
+            SET_FIELD,
+            set(object, "mesh", json!("x")),
+            "mb.cmd.field_not_editable",
+        ),
+        (
+            SET_FIELD,
+            set(mesh, "geometry", json!("00")),
+            "mb.cmd.field_not_editable",
+        ),
+        (
+            SET_FIELD,
+            set(mesh, "shape", json!(2)),
+            "mb.cmd.field_not_editable",
+        ),
+        (
+            SET_FIELD,
+            set(object, "translation", json!([1, 2])),
+            "mb.cmd.field_value",
+        ),
+        (
+            SET_FIELD,
+            set(mesh, "radius", json!(1)),
+            "mb.model.shape_fields",
+        ),
+        (DELETE, json!({"objects": [mesh]}), "mb.model.wrong_type"),
+        (DELETE, json!({}), "mb.cmd.no_objects"),
+        (
+            INSET,
+            json!({"id": object, "distance": "1 kg"}),
+            "solve.expr.dimension_mismatch",
+        ),
+        (
+            INSET,
+            json!({"id": object, "distance": 1}),
+            "mb.model.inset_too_large",
+        ),
+        (
+            EXPORT_MESH,
+            json!({"path": env.dir.join("a.xyz")}),
+            "mb.io.format_unknown",
+        ),
+    ] {
+        let before = env.snapshot();
+        let found = env.code(command, params.clone());
+        assert_eq!(found, code, "{command} {params}");
+        assert!(compare(&before, &env.snapshot()).is_empty());
+    }
+}
+
+#[test]
+fn exported_files_hold_the_placed_triangles() {
+    let mut env = Env::new();
+    let obj = env.dir.join("scene.obj");
+    let stl = env.dir.join("scene.stl");
+    let empty = env.code(EXPORT_MESH, json!({"path": obj}));
+    assert_eq!(empty, "mb.io.nothing_to_export");
+    let a = env.run(CREATE, json!({"shape": "box", "position": [10, 0, 0]}));
+    let b = env.run(INSTANCE, json!({"id": a["id"], "offset": [5, 0, 0]}));
+    // Mirrored: the triangles still have to face out.
+    env.run(TRANSFORM, json!({"id": b["id"], "scale": [-1, 1, 1]}));
+    for path in [&obj, &stl] {
+        std::fs::write(path, "an older file").unwrap();
+        let out = env.run(EXPORT_MESH, json!({"path": path}));
+        assert_eq!(
+            (out["objects"].as_u64(), out["triangles"].as_u64()),
+            (Some(2), Some(24))
+        );
+        assert_eq!(
+            out["bytes"].as_u64(),
+            Some(std::fs::metadata(path).unwrap().len())
+        );
+        // Two boxes of six quadrilaterals each.
+        assert_eq!(out["report"]["summary"]["approximated"].as_u64(), Some(12));
+    }
+    let bytes = std::fs::read(&obj).unwrap();
+    let read =
+        arc_io_mesh::obj::read(&bytes, None, &mut arc_io_mesh::ReadOptions::default()).unwrap();
+    assert_eq!(read.scene.meshes.len(), 2);
+    for (name, center) in [("Box", 10.0), ("Box 2", 15.0)] {
+        let part = read.scene.meshes.iter().find(|m| m.name == name).unwrap();
+        let bounds = arc_mesh::measure::bounds(&part.mesh);
+        assert!((bounds.min().x + bounds.max().x - 2.0 * center).abs() < 1e-9);
+        let volume = arc_mesh::measure::volume(&part.mesh, &Limits::STRICT).unwrap();
+        assert!((volume - 1.0).abs() < 1e-9, "{name}: {volume}");
+    }
+    // Nothing is left beside the files.
+    assert_eq!(std::fs::read_dir(&env.dir).unwrap().count(), 2);
+}

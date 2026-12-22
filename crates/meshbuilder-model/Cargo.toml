@@ -1,0 +1,18 @@
+[package]
+name = "meshbuilder-model"
+description = "The scene and polygon mesh model of MeshBuilder: document types, component identity, primitives and mesh operations."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+arc-base = { workspace = true }
+arc-doc = { workspace = true }
+arc-geom = { workspace = true }
+arc-mesh = { workspace = true }
+
+[lints]
+workspace = true
