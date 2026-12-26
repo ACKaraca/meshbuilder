@@ -104,10 +104,12 @@ impl Pointer {
 }
 
 /// A mesh of the scene where it stands.
-struct Placed {
-    object: ObjectId,
-    mesh: PolyMesh,
-    points: Vec<Point3>,
+pub(crate) struct Placed {
+    pub(crate) object: ObjectId,
+    pub(crate) mesh: PolyMesh,
+    pub(crate) points: Vec<Point3>,
+    /// The placement turns the faces inside out.
+    pub(crate) mirrored: bool,
     triangles: TriMesh,
 }
 
@@ -123,9 +125,9 @@ impl Placed {
 }
 
 /// The meshes of the scene.
-// shortcut: every click reads and places the whole scene, keep it per revision when picking in
+// shortcut: every pick reads and places the whole scene, keep it per revision when picking in
 // large scenes takes longer than a frame.
-fn placed(snapshot: &Snapshot) -> Result<Vec<Placed>> {
+pub(crate) fn placed(snapshot: &Snapshot) -> Result<Vec<Placed>> {
     let limits = Limits::DEFAULT;
     let mut out = Vec::new();
     for (_, object) in snapshot.iter_type(OBJECT)? {
@@ -137,6 +139,7 @@ fn placed(snapshot: &Snapshot) -> Result<Vec<Placed>> {
         if triangles.triangle_count() > 0 {
             out.push(Placed {
                 object: object.id,
+                mirrored: matrix.is_mirrored(),
                 points: mesh
                     .vertices()
                     .iter()

@@ -12,7 +12,7 @@ use crate::identity::{ComponentId, IdSpace, Inputs};
 use crate::mesh::{PolyMesh, newell, sides};
 
 /// The indices of `faces` in `mesh`; every face when the list is empty.
-fn select(mesh: &PolyMesh, faces: &[ComponentId]) -> Result<BTreeSet<usize>> {
+pub(crate) fn select(mesh: &PolyMesh, faces: &[ComponentId]) -> Result<BTreeSet<usize>> {
     if faces.is_empty() {
         return Ok((0..mesh.faces().len()).collect());
     }

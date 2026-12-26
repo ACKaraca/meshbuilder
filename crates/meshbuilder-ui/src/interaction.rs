@@ -2,8 +2,9 @@
 //!
 //! The options strip and the keys `1` to `4` choose what a click picks: objects, vertices, edges
 //! or faces. The picked components belong to one object, which is the selected one, and a face
-//! command that names neither an object nor faces acts on them. Handles in their middle move them:
-//! the drag shows the edges where they will be, and its release runs one move command.
+//! command that names neither an object nor components acts on them. A drag over the picture picks
+//! a [region](crate::region). Handles in the middle of what is picked, or of the selected objects,
+//! move it: the drag shows the edges where they will be, and its release runs one move command.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,7 +22,8 @@ use arc_ui::{
     DynamicEvent, Intent, LineAction, LineStatus, OptionControl, PointerEvent, PointerKind,
     ProductOverlay, PromptControls,
 };
-use meshbuilder_commands::mesh::{EXTRUDE, INSET, MOVE};
+use meshbuilder_commands::mesh::{DELETE_COMPONENTS, EXTRUDE, INSET, LOOP, MERGE, MOVE, SUBDIVIDE};
+use meshbuilder_commands::object::{DELETE, MOVE_OBJECTS};
 use meshbuilder_io::EXPORT_MESH;
 use meshbuilder_model::{ComponentId, scene};
 use serde_json::{Map, Value};
@@ -29,9 +31,13 @@ use serde_json::{Map, Value};
 use crate::error::codes;
 use crate::gizmo::{self, Handle, mark};
 use crate::pick::{Component, Mode, Pointer, pick};
+use crate::region::{Region, pick_region};
 
 /// A press that stays within this many pixels is a click and moves nothing.
 const DRAG_THRESHOLD: f64 = 4.0;
+
+/// The most edges a drag shows; the rest moves without being shown.
+const MAX_DRAGGED_EDGES: usize = 20_000;
 
 /// The mark of a picked vertex and its size in points.
 const VERTEX_MARK: (&str, f32) = ("\u{25cf}", 14.0);
@@ -83,24 +89,38 @@ struct Picked {
     components: BTreeSet<Component>,
 }
 
-/// What is shown of the picked components.
+/// What is shown of the picked components or, in object mode, of the selected objects.
 #[derive(Debug)]
 struct Shown {
     /// The revision it was made from.
     revision: u64,
+    /// The object of the components, or the selected ones.
+    objects: Vec<ObjectId>,
     highlight: Vec<ProductOverlay>,
     /// The picked vertices and those of the picked edges and faces, where they stand.
     vertices: BTreeMap<ComponentId, Point3>,
+    /// Where the origins of the selected objects stand; empty in the component modes.
+    origins: Vec<Point3>,
 }
 
 impl Shown {
-    /// The middle of the vertices.
+    /// The middle of the vertices or of the origins.
     fn center(&self) -> Point3 {
-        let sum: Vector3 = self.vertices.values().map(|p| p.coords).sum();
-        #[allow(clippy::cast_precision_loss, reason = "a count of vertices")]
-        let count = self.vertices.len().max(1) as f64;
+        let points = self.vertices.values().chain(&self.origins);
+        let sum: Vector3 = points.map(|p| p.coords).sum();
+        #[allow(clippy::cast_precision_loss, reason = "a count of points")]
+        let count = (self.vertices.len() + self.origins.len()).max(1) as f64;
         Point3::from(sum / count)
     }
+}
+
+/// A rectangle being dragged in a component mode: the pixels and the places of its corners.
+#[derive(Debug)]
+struct Band {
+    from: ([f64; 2], Point3),
+    to: ([f64; 2], Point3),
+    /// It went farther than a click.
+    drawn: bool,
 }
 
 /// A drag of a handle.
@@ -126,7 +146,8 @@ pub struct MeshInteraction {
     /// What is shown of `picked`; `None` when `picked` changed.
     shown: Option<Shown>,
     drag: Option<Drag>,
-    /// The last press was on a handle, so the click that may follow is not a pick.
+    band: Option<Band>,
+    /// The last press was on a handle or drew a rectangle, so the click that may follow is not a pick.
     grabbed: bool,
     /// The height of the viewport in pixels, known from the first pointer event on.
     height: Option<f64>,
@@ -147,6 +168,7 @@ impl MeshInteraction {
             picked: None,
             shown: None,
             drag: None,
+            band: None,
             grabbed: false,
             height: None,
             handles: Vec::new(),
@@ -160,10 +182,16 @@ impl MeshInteraction {
         self.drag = None;
     }
 
-    /// Takes the click on `hit`: it replaces what is picked, adds to it or toggles.
-    fn click(&mut self, hit: Option<(ObjectId, Component)>, add: bool, toggle: bool) {
+    /// Ends a drag or a rectangle without a result: whether there was one.
+    fn abandon(&mut self) -> bool {
+        let band = self.band.take().is_some_and(|b| b.drawn);
+        self.drag.take().is_some() || band
+    }
+
+    /// Takes the pick of `hit`: it replaces what is picked, adds to it or toggles.
+    fn take(&mut self, hit: Option<(ObjectId, Vec<Component>)>, add: bool, toggle: bool) {
         let extend = add || toggle;
-        let Some((object, component)) = hit else {
+        let Some((object, picked)) = hit else {
             if !extend {
                 self.set_picked(None);
             }
@@ -175,18 +203,34 @@ impl MeshInteraction {
             .filter(|p| extend && p.object == object)
             .map(|p| p.components)
             .unwrap_or_default();
-        if !components.insert(component) && toggle {
-            components.remove(&component);
+        for component in picked {
+            if !components.insert(component) && toggle {
+                components.remove(&component);
+            }
         }
         self.set_picked(Some(Picked { object, components }));
     }
 
     /// Brings what is shown up to the document and the selection.
     fn refresh(&mut self, cx: &InteractionContext<'_>) {
-        let (Some(picked), Ok(document)) = (&self.picked, cx.document()) else {
+        let Ok(document) = cx.document() else {
             return;
         };
         let snapshot = document.snapshot();
+        if self.mode == Mode::Object {
+            let current = |s: &Shown| {
+                s.revision == snapshot.revision() && s.objects.as_slice() == cx.selection()
+            };
+            if !self.shown.as_ref().is_some_and(current) {
+                self.drag = None;
+                // Something selected that has no place, such as a mesh, gets no handles.
+                self.shown = origins(&snapshot, cx.selection()).ok().flatten();
+            }
+            return;
+        }
+        let Some(picked) = &self.picked else {
+            return;
+        };
         if cx.selection() != [picked.object] {
             self.set_picked(None);
         } else if self
@@ -211,7 +255,7 @@ impl MeshInteraction {
         pointer: &Pointer,
         event: &PointerEvent,
     ) -> bool {
-        let (Some(shown), Some(picked)) = (&self.shown, &self.picked) else {
+        let Some(shown) = &self.shown else {
             return false;
         };
         let center = shown.center();
@@ -230,7 +274,7 @@ impl MeshInteraction {
                 to: from,
                 edges: cx
                     .document()
-                    .and_then(|d| moving_edges(&d.snapshot(), picked.object, &shown.vertices))
+                    .and_then(|d| moving_edges(&d.snapshot(), shown))
                     .unwrap_or_default(),
             });
             self.grabbed = true;
@@ -253,29 +297,116 @@ impl MeshInteraction {
         }
         if event.kind == PointerKind::Release {
             let way = drag.to - drag.from;
-            let object = picked.object;
-            let ids: Vec<String> = shown.vertices.keys().map(ToString::to_string).collect();
-            self.drag = None;
-            // The command takes the way in the coordinates of the object.
-            let local = cx
+            let intent = cx
                 .document()
-                .and_then(|d| scene::world_matrix(&d.snapshot(), object)?.inverse())
-                .map(|m| m.point(&Point3::from(way)) - m.point(&Point3::origin()));
-            if let Ok(way) = local
+                .and_then(|d| move_intent(&d.snapshot(), shown, way));
+            self.drag = None;
+            if let Ok(intent) = intent
                 && way != Vector3::zeros()
             {
-                cx.ask(
-                    Intent::new(MOVE)
-                        .with("id", object.to_string())
-                        .with("vertices", ids)
-                        .with("translation", vec![way.x, way.y, way.z]),
-                );
+                cx.ask(intent);
             }
         }
         true
     }
 
-    /// The handles where the picked components are, or what the drag shows.
+    /// Follows a rectangle dragged in a component mode: whether `event` belongs to one.
+    fn band(
+        &mut self,
+        cx: &InteractionContext<'_>,
+        pointer: &Pointer,
+        event: &PointerEvent,
+    ) -> bool {
+        let here = (event.pixel, pointer.at);
+        if event.kind == PointerKind::Press {
+            let starts = self.mode != Mode::Object && event.button == Some(PointerButton::Primary);
+            self.band = starts.then_some(Band {
+                from: here,
+                to: here,
+                drawn: false,
+            });
+            return starts;
+        }
+        let Some(band) = &mut self.band else {
+            return false;
+        };
+        band.to = here;
+        let [x, y] = [0, 1].map(|i| band.to.0[i] - band.from.0[i]);
+        band.drawn |= x.hypot(y) > DRAG_THRESHOLD;
+        if event.kind != PointerKind::Release {
+            return true;
+        }
+        let from = band.from.1;
+        if !band.drawn {
+            self.band = None;
+            return true;
+        }
+        self.band = None;
+        self.grabbed = true;
+        let (add, toggle) = (event.modifiers.shift, event.modifiers.command);
+        let first = match (&self.picked, cx.selection()) {
+            (Some(picked), _) => Some(picked.object),
+            (None, [one]) => Some(*one),
+            _ => None,
+        };
+        // More components come from the object that has some.
+        let only = (add || toggle) && self.picked.is_some();
+        let corners = pointer.on_screen(&from).zip(pointer.on_screen(&pointer.at));
+        let hit = corners.and_then(|(from, to)| {
+            let snapshot = cx.document().ok()?.snapshot();
+            let region = Region::new(from, to);
+            // An object that cannot be read is not drawn either: there is nothing to pick.
+            pick_region(&snapshot, pointer, &region, self.mode, first, only).ok()?
+        });
+        self.pick(cx, hit, add, toggle);
+        true
+    }
+
+    /// Takes the pick of `hit` and selects its object.
+    fn pick(
+        &mut self,
+        cx: &InteractionContext<'_>,
+        hit: Option<(ObjectId, Vec<Component>)>,
+        add: bool,
+        toggle: bool,
+    ) {
+        let object = hit.as_ref().map(|(object, _)| *object);
+        self.take(hit, add, toggle);
+        if let Some(object) = object
+            && cx.selection() != [object]
+        {
+            let objects = vec![object.to_string()];
+            cx.ask(Intent::new(SELECT_SET).with("objects", objects));
+        }
+    }
+
+    /// The rectangle being dragged.
+    fn show_band(&self, cx: &InteractionContext<'_>) -> Vec<ProductOverlay> {
+        let Some(band) = self.band.as_ref().filter(|b| b.drawn) else {
+            return Vec::new();
+        };
+        let (from, to) = (band.from.1, band.to.1);
+        let across = cx.camera().right() * (to - from).dot(&cx.camera().right());
+        let ring = [from, from + across, to, to - across];
+        let color = if band.to.0[0] < band.from.0[0] {
+            OverlayColor::Warning
+        } else {
+            OverlayColor::Selection
+        };
+        let sides = ring.iter().zip(ring.iter().cycle().skip(1));
+        let mut out: Vec<ProductOverlay> = sides
+            .map(|(from, to)| ProductOverlay::Line {
+                from: *from,
+                to: *to,
+            })
+            .collect();
+        out.push(ProductOverlay::Fill {
+            rings: vec![ring.to_vec()],
+        });
+        out.into_iter().map(|o| o.colored(color)).collect()
+    }
+
+    /// The handles where the picked components or the selected objects are, or what the drag shows.
     fn show_handles(&self, cx: &InteractionContext<'_>) -> Vec<ProductOverlay> {
         let (Some(shown), Some(height), false) = (&self.shown, self.height, cx.read_only()) else {
             return Vec::new();
@@ -341,7 +472,7 @@ impl MeshInteraction {
             LineAction::Repeat => LineStep::Repeat,
             LineAction::Back => LineStep::Back,
             LineAction::Cancel => {
-                self.drag = None;
+                self.abandon();
                 self.line.cancel();
                 return Ok(());
             }
@@ -408,34 +539,65 @@ fn on_picked(
         Value::Object(params) => params,
         _ => Map::new(),
     };
-    let command = invocation.command;
-    let named = ["id", "faces", "vertices"]
-        .iter()
-        .any(|name| params.contains_key(*name));
-    // Without components the command would act on the whole mesh.
+    let mut command = invocation.command;
+    let named = ["id", "objects", "vertices", "edges", "edge", "faces"];
+    if mode == Mode::Object || named.iter().any(|name| params.contains_key(*name)) {
+        return Ok(Intent { command, params });
+    }
+    let of_mesh = [
+        EXTRUDE,
+        INSET,
+        SUBDIVIDE,
+        MOVE,
+        MERGE,
+        LOOP,
+        DELETE,
+        DELETE_COMPONENTS,
+    ];
+    if !of_mesh.contains(&command.as_str()) {
+        return Ok(Intent { command, params });
+    }
+    let mut faces: Vec<String> = Vec::new();
+    let mut edges: Vec<[String; 2]> = Vec::new();
+    let mut vertices: Vec<String> = Vec::new();
+    for component in picked.iter().flat_map(|(p, _)| &p.components) {
+        match component {
+            Component::Face(id) => faces.push(id.to_string()),
+            Component::Edge(ends) => edges.push(ends.map(|id| id.to_string())),
+            Component::Vertex(id) => vertices.push(id.to_string()),
+        }
+    }
+    // Without components the command would act on the whole mesh, or on the object.
     let missing = |code| Error::new(code);
     match command.as_str() {
-        _ if mode == Mode::Object || named => {}
-        EXTRUDE | INSET => {
-            let face = |c: &Component| match c {
-                Component::Face(id) => Some(id.to_string()),
-                _ => None,
-            };
-            let (object, faces) = picked
-                .map(|(p, _)| (p.object, p.components.iter().filter_map(face).collect()))
-                .filter(|(_, faces): &(_, Vec<String>)| !faces.is_empty())
-                .ok_or_else(|| missing(codes::NO_FACES))?;
-            params.insert("id".into(), object.to_string().into());
+        EXTRUDE | INSET | SUBDIVIDE => {
+            if faces.is_empty() {
+                return Err(missing(codes::NO_FACES));
+            }
             params.insert("faces".into(), faces.into());
         }
-        MOVE => {
-            let (picked, shown) = picked.ok_or_else(|| missing(codes::NO_COMPONENTS))?;
-            let ids: Vec<String> = shown.vertices.keys().map(ToString::to_string).collect();
-            params.insert("id".into(), picked.object.to_string().into());
-            params.insert("vertices".into(), ids.into());
+        LOOP => match <[_; 1]>::try_from(edges) {
+            Ok([edge]) => {
+                params.insert("edge".into(), edge.to_vec().into());
+            }
+            Err(_) => return Err(missing(codes::NOT_ONE_EDGE)),
+        },
+        DELETE | DELETE_COMPONENTS => {
+            command = DELETE_COMPONENTS.to_owned();
+            let edges: Vec<Vec<String>> = edges.into_iter().map(Vec::from).collect();
+            params.insert("vertices".into(), vertices.into());
+            params.insert("edges".into(), edges.into());
+            params.insert("faces".into(), faces.into());
         }
-        _ => {}
+        // The vertices of every picked component.
+        _ => {
+            let every = picked.iter().flat_map(|(_, shown)| shown.vertices.keys());
+            let every: Vec<String> = every.map(ToString::to_string).collect();
+            params.insert("vertices".into(), every.into());
+        }
     }
+    let (picked, _) = picked.ok_or_else(|| missing(codes::NO_COMPONENTS))?;
+    params.insert("id".into(), picked.object.to_string().into());
     Ok(Intent { command, params })
 }
 
@@ -449,8 +611,10 @@ fn highlight(snapshot: &Snapshot, picked: &Picked) -> Result<(Picked, Shown)> {
     };
     let mut shown = Shown {
         revision: snapshot.revision(),
+        objects: vec![picked.object],
         highlight: Vec::new(),
         vertices: BTreeMap::new(),
+        origins: Vec::new(),
     };
     let Some(mesh) = scene::mesh_of(snapshot, picked.object, &Limits::DEFAULT)? else {
         return Ok((kept, shown));
@@ -509,27 +673,72 @@ fn highlight(snapshot: &Snapshot, picked: &Picked) -> Result<(Picked, Shown)> {
     Ok((kept, shown))
 }
 
-/// The edges of the mesh of `object` that end at one of the vertices `moving`.
+/// What is shown of the selected `objects`; `None` without any.
+fn origins(snapshot: &Snapshot, objects: &[ObjectId]) -> Result<Option<Shown>> {
+    let origins = objects
+        .iter()
+        .map(|id| Ok(scene::world_matrix(snapshot, *id)?.point(&Point3::origin())))
+        .collect::<Result<Vec<Point3>>>()?;
+    Ok((!origins.is_empty()).then(|| Shown {
+        revision: snapshot.revision(),
+        objects: objects.to_vec(),
+        highlight: Vec::new(),
+        vertices: BTreeMap::new(),
+        origins,
+    }))
+}
+
+/// The command that moves what is `shown` by `way` in the scene.
+fn move_intent(snapshot: &Snapshot, shown: &Shown, way: Vector3) -> Result<Intent> {
+    let names = |ids: Vec<String>, name: &str, command: &str, way: Vector3| {
+        Intent::new(command)
+            .with(name, ids)
+            .with("translation", vec![way.x, way.y, way.z])
+    };
+    if !shown.origins.is_empty() {
+        let ids = shown.objects.iter().map(ToString::to_string).collect();
+        return Ok(names(ids, "objects", MOVE_OBJECTS, way));
+    }
+    let object = shown.objects.first().copied();
+    let object = object.ok_or_else(|| Error::new(codes::NO_COMPONENTS))?;
+    let ids = shown.vertices.keys().map(ToString::to_string).collect();
+    // The command takes the way in the coordinates of the object.
+    let way = scene::world_matrix(snapshot, object)?
+        .inverse()?
+        .vector(&way);
+    Ok(names(ids, "vertices", MOVE, way).with("id", object.to_string()))
+}
+
+/// The edges that a drag moves: those at the vertices of `shown`, or every one of its objects
+/// and of what is below them.
 // shortcut: a drag shows edges and the faces follow on release, draw the moved mesh when the
 // viewport can show an object that is not in the document yet.
-fn moving_edges(
-    snapshot: &Snapshot,
-    object: ObjectId,
-    moving: &BTreeMap<ComponentId, Point3>,
-) -> Result<Vec<[(Point3, bool); 2]>> {
-    let Some(mesh) = scene::mesh_of(snapshot, object, &Limits::DEFAULT)? else {
-        return Ok(Vec::new());
+fn moving_edges(snapshot: &Snapshot, shown: &Shown) -> Result<Vec<[(Point3, bool); 2]>> {
+    let whole = !shown.origins.is_empty();
+    let objects = if whole {
+        scene::with_descendants(snapshot, shown.objects.iter().copied())?
+    } else {
+        shown.objects.clone()
     };
-    let matrix = scene::world_matrix(snapshot, object)?;
-    let end = |v: u32| {
-        let (id, p) = mesh.vertices().get(v as usize)?;
-        Some((matrix.point(p), moving.contains_key(id)))
-    };
-    let edges = mesh.edges().all.into_iter();
-    Ok(edges
-        .filter_map(|[a, b]| Some([end(a)?, end(b)?]))
-        .filter(|[(_, a), (_, b)]| *a || *b)
-        .collect())
+    let mut out = Vec::new();
+    for object in objects {
+        let Some(mesh) = scene::mesh_of(snapshot, object, &Limits::DEFAULT)? else {
+            continue;
+        };
+        let matrix = scene::world_matrix(snapshot, object)?;
+        let end = |v: u32| {
+            let (id, p) = mesh.vertices().get(v as usize)?;
+            Some((matrix.point(p), whole || shown.vertices.contains_key(id)))
+        };
+        let edges = mesh.edges().all.into_iter();
+        out.extend(
+            edges
+                .filter_map(|[a, b]| Some([end(a)?, end(b)?]))
+                .filter(|[(_, a), (_, b)]| *a || *b)
+                .take(MAX_DRAGGED_EDGES.saturating_sub(out.len())),
+        );
+    }
+    Ok(out)
 }
 
 /// The height of the part of the plane through the target that `camera` sees.
@@ -556,7 +765,10 @@ impl Interaction for MeshInteraction {
         if event.kind == PointerKind::Press {
             self.grabbed = false;
         }
-        if self.drag(cx, &pointer, event) || (self.grabbed && event.kind != PointerKind::Move) {
+        if self.drag(cx, &pointer, event)
+            || self.band(cx, &pointer, event)
+            || (self.grabbed && event.kind != PointerKind::Move)
+        {
             return true;
         }
         if self.mode == Mode::Object
@@ -577,13 +789,8 @@ impl Interaction for MeshInteraction {
             .map(|p| p.object);
         // An object that cannot be read is not drawn either: there is nothing to pick.
         let hit = pick(&document.snapshot(), &pointer, self.mode, only).unwrap_or_default();
-        self.click(hit, add, toggle);
-        if let Some((object, _)) = hit
-            && cx.selection() != [object]
-        {
-            let objects = vec![object.to_string()];
-            cx.ask(Intent::new(SELECT_SET).with("objects", objects));
-        }
+        let hit = hit.map(|(object, component)| (object, vec![component]));
+        self.pick(cx, hit, add, toggle);
         true
     }
 
@@ -591,13 +798,15 @@ impl Interaction for MeshInteraction {
         self.typing = [self.typing[1], false];
         self.refresh(cx);
         self.handles = self.show_handles(cx);
+        self.handles.extend(self.show_band(cx));
     }
 
     fn dynamic(&mut self, _: &InteractionContext<'_>, _: &DynamicEvent) {}
 
     fn handles(&self, command: &str) -> bool {
         // Escape first drops the picked components, then the shell clears the selection.
-        command == SELECT_CLEAR && self.picked.is_some()
+        command == SELECT_CLEAR
+            && (self.picked.is_some() || self.drag.is_some() || self.band.is_some())
     }
 
     fn line(&mut self, cx: &InteractionContext<'_>, action: LineAction) -> Result<()> {
@@ -608,7 +817,7 @@ impl Interaction for MeshInteraction {
         };
         if command == SELECT_CLEAR {
             // Escape during a drag ends the drag only.
-            if self.drag.take().is_none() {
+            if !self.abandon() {
                 self.set_picked(None);
             }
             return Ok(());

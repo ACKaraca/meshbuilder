@@ -10,8 +10,12 @@ use arc_base::math::Point3;
 use arc_command::UndoBehavior;
 use arc_doc::compare;
 use common::{Env, id};
-use meshbuilder_commands::mesh::{EXTRUDE, FACES, INSET, MOVE};
-use meshbuilder_commands::object::{CREATE, DELETE, INSTANCE, PARENT, SET_FIELD, TRANSFORM};
+use meshbuilder_commands::mesh::{
+    DELETE_COMPONENTS, EXTRUDE, FACES, INSET, LOOP, MERGE, MOVE, SUBDIVIDE,
+};
+use meshbuilder_commands::object::{
+    CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, PARENT, SET_FIELD, TRANSFORM,
+};
 use meshbuilder_io::EXPORT_MESH;
 use meshbuilder_model::scene::{self, MESH, OBJECT, SceneObject};
 use serde_json::{Value, json};
@@ -40,6 +44,9 @@ fn undo_and_redo_restore_every_command_exactly() {
     let b = env.run(CREATE, json!({"shape": "sphere", "position": [3, 0, 0]}));
     let face = top(&mut env, &a["id"]);
     env.run(PARENT, json!({"id": b["id"], "parent": a["id"]}));
+    let mesh = scene::mesh_of(&env.snapshot(), id(&a["id"]), &Limits::DEFAULT);
+    let mesh = mesh.unwrap().unwrap();
+    let edge = mesh.edges().all[0].map(|v| mesh.vertices()[v as usize].0.to_string());
     let cases = [
         (CREATE, json!({"shape": "cylinder"})),
         (INSTANCE, json!({"id": a["id"], "offset": [2, 0, 0]})),
@@ -64,6 +71,15 @@ fn undo_and_redo_restore_every_command_exactly() {
             MOVE,
             json!({"id": a["id"], "faces": [face], "translation": [0, 0, 1]}),
         ),
+        (SUBDIVIDE, json!({"id": a["id"], "faces": [face]})),
+        (LOOP, json!({"id": a["id"], "edge": edge, "factor": 0.3})),
+        (MERGE, json!({"id": a["id"], "vertices": edge})),
+        (DELETE_COMPONENTS, json!({"id": a["id"], "edges": [edge]})),
+        (
+            MOVE_OBJECTS,
+            json!({"objects": [a["id"], b["id"]], "translation": [1, 0, 0]}),
+        ),
+        (DUPLICATE, json!({"objects": [a["id"], b["id"]]})),
         (DELETE, json!({"objects": [a["id"]]})),
     ];
     let undoable: Vec<String> = env
@@ -174,6 +190,48 @@ fn moved_faces_and_vertices_take_their_neighbors_along_and_nothing_else() {
     }
     let unknown = json!({"id": a["id"], "vertices": [face], "translation": [1, 0, 0]});
     assert_eq!(env.code(MOVE, unknown), "mb.model.vertex_not_found");
+}
+
+#[test]
+fn objects_move_in_the_scene_and_copies_stand_on_their_own() {
+    let mut env = Env::new();
+    let a = env.run(CREATE, json!({"shape": "box"}));
+    let b = env.run(CREATE, json!({"shape": "box", "position": [3, 0, 0]}));
+    let turn = json!({"id": a["id"], "rotation": [0, 0, "90 deg"], "scale": [2, 2, 2]});
+    env.run(TRANSFORM, turn);
+    env.run(PARENT, json!({"id": b["id"], "parent": a["id"]}));
+    let place = |env: &Env, object: &Value| {
+        let matrix = scene::world_matrix(&env.snapshot(), id(object)).unwrap();
+        matrix.point(&Point3::origin())
+    };
+    // The child has a turned and scaled parent; with its parent it moves once, not twice.
+    env.run(
+        MOVE_OBJECTS,
+        json!({"objects": [b["id"]], "translation": [1, 0, 0]}),
+    );
+    assert!((place(&env, &b["id"]) - Point3::new(4.0, 0.0, 0.0)).norm() < 1e-9);
+    env.run(
+        MOVE_OBJECTS,
+        json!({"objects": [a["id"], b["id"]], "translation": [0, 1, 0]}),
+    );
+    assert!((place(&env, &a["id"]) - Point3::new(0.0, 1.0, 0.0)).norm() < 1e-9);
+    assert!((place(&env, &b["id"]) - Point3::new(4.0, 1.0, 0.0)).norm() < 1e-9);
+
+    let copies = env.run(DUPLICATE, json!({"objects": [b["id"], a["id"]]}));
+    let copies = copies["objects"].as_array().unwrap();
+    assert_eq!(copies.len(), 1, "the child comes with its parent");
+    let snapshot = env.snapshot();
+    let below = scene::with_descendants(&snapshot, [id(&copies[0])]).unwrap();
+    assert_eq!(below.len(), 2);
+    let mesh = |object| SceneObject::of(&snapshot, object).unwrap().mesh;
+    assert_ne!(mesh(below[0]), mesh(id(&a["id"])));
+    assert_eq!(scene::objects(&snapshot).unwrap().len(), 4);
+    let nothing = json!({"id": a["id"]});
+    assert_eq!(
+        env.code(DELETE_COMPONENTS, nothing.clone()),
+        "mb.cmd.nothing_named"
+    );
+    assert_eq!(env.code(LOOP, nothing), "mb.cmd.nothing_named");
 }
 
 #[test]

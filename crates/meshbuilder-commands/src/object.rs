@@ -1,7 +1,7 @@
 //! Commands on scene objects: create a primitive or an instance, place, parent, change a field
 //! and delete.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use arc_base::math::{Point3, Vector3};
 use arc_base::{Dimension, Error, ObjectId, Quantity, Result};
@@ -27,6 +27,10 @@ pub const TRANSFORM: &str = "meshbuilder.object.transform";
 pub const PARENT: &str = "meshbuilder.object.parent";
 /// Sets one field of objects or meshes.
 pub const SET_FIELD: &str = "meshbuilder.object.set_field";
+/// Moves objects in the scene.
+pub const MOVE_OBJECTS: &str = "meshbuilder.object.move";
+/// Copies objects with their meshes.
+pub const DUPLICATE: &str = "meshbuilder.object.duplicate";
 /// Deletes objects.
 pub const DELETE: &str = "meshbuilder.object.delete";
 
@@ -86,6 +90,13 @@ pub struct Created {
     pub mesh: IdParam,
 }
 
+/// Selects `ids` now, and again when the command is undone and redone.
+fn choose(ctx: &mut Context<'_>, ids: Vec<ObjectId>) -> Result<()> {
+    ctx.set_selection(ids.clone())?;
+    ctx.set_selection_after(ids);
+    Ok(())
+}
+
 /// Creates a scene object below `parent` and selects it.
 fn create_object(
     ctx: &mut Context<'_>,
@@ -100,7 +111,7 @@ fn create_object(
         ..Header::default()
     };
     txn.create(OBJECT, id, header, object.values())?;
-    ctx.set_selection_after(vec![id]);
+    choose(ctx, vec![id])?;
     Ok(id)
 }
 
@@ -358,6 +369,103 @@ fn set_field(ctx: &mut Context<'_>, p: SetField) -> Result<Changed> {
     Ok(Changed { objects: ids.len() })
 }
 
+/// Parameters of [`MOVE_OBJECTS`].
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveObjects {
+    /// The way along X, Y and Z of the scene, in meters.
+    pub translation: [f64; 3],
+    /// The scene objects; the selection when empty. What is below an object moves with it.
+    #[serde(default)]
+    #[schemars(length(max = 100_000))]
+    pub objects: Vec<IdParam>,
+}
+
+/// The objects a command works on without those below another one of them.
+fn top_targets(ctx: &mut Context<'_>, named: &[IdParam]) -> Result<Vec<ObjectId>> {
+    let ids = targets(ctx, named)?;
+    let snapshot = ctx.txn()?.snapshot();
+    let mut top = Vec::with_capacity(ids.len());
+    for id in &ids {
+        SceneObject::of(snapshot, *id)?;
+        let above = scene::ancestors(snapshot, *id)?;
+        if !above.iter().any(|a| ids.binary_search(a).is_ok()) {
+            top.push(*id);
+        }
+    }
+    Ok(top)
+}
+
+fn move_objects(ctx: &mut Context<'_>, p: MoveObjects) -> Result<Changed> {
+    let ids = top_targets(ctx, &p.objects)?;
+    let txn = ctx.txn()?;
+    for id in &ids {
+        let from = SceneObject::of(txn.snapshot(), *id)?.placement;
+        let mut to = from;
+        to.translation += match scene::ancestors(txn.snapshot(), *id)?.first() {
+            Some(parent) => scene::world_matrix(txn.snapshot(), *parent)?
+                .inverse()?
+                .vector(&Vector3::from(p.translation)),
+            None => Vector3::from(p.translation),
+        };
+        write_placement(txn, *id, &from, &to)?;
+    }
+    Ok(Changed { objects: ids.len() })
+}
+
+/// Parameters of [`DUPLICATE`].
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Duplicate {
+    /// The scene objects; the selection when empty. What is below an object is copied with it.
+    #[serde(default)]
+    #[schemars(length(max = 100_000))]
+    pub objects: Vec<IdParam>,
+}
+
+/// What [`DUPLICATE`] returns.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Duplicated {
+    /// The copies of the named objects, which are selected afterwards.
+    pub objects: Vec<IdParam>,
+}
+
+/// Copies objects with everything below them. The copies have meshes of their own; copies of
+/// objects that share a mesh share the copy of it.
+fn duplicate(ctx: &mut Context<'_>, p: Duplicate) -> Result<Duplicated> {
+    let roots = top_targets(ctx, &p.objects)?;
+    let snapshot = ctx.txn()?.snapshot().clone();
+    let mut copies: BTreeMap<ObjectId, ObjectId> = BTreeMap::new();
+    // An object comes before those below it, so the copy of its parent exists already.
+    for id in scene::with_descendants(&snapshot, roots.iter().copied())? {
+        let mut object = SceneObject::of(&snapshot, id)?;
+        if let Some(mesh) = object.mesh {
+            let copy = match copies.get(&mesh) {
+                Some(copy) => *copy,
+                None => {
+                    let values = snapshot.get(snapshot.resolve(mesh)?)?.values.clone();
+                    let copy = ctx.new_id();
+                    ctx.txn()?.create(MESH, copy, Header::default(), values)?;
+                    copies.insert(mesh, copy);
+                    copy
+                }
+            };
+            object.mesh = Some(copy);
+        }
+        let parent = snapshot.get(snapshot.resolve(id)?)?.header.owner;
+        let parent = parent.map(|p| copies.get(&p).copied().unwrap_or(p));
+        copies.insert(id, create_object(ctx, parent, object)?);
+    }
+    let made: Vec<ObjectId> = roots
+        .iter()
+        .filter_map(|r| copies.get(r).copied())
+        .collect();
+    choose(ctx, made.clone())?;
+    Ok(Duplicated {
+        objects: made.into_iter().map(IdParam).collect(),
+    })
+}
+
 /// Parameters of [`DELETE`].
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -446,6 +554,18 @@ const SET_FIELD_LABEL: Message = Message {
 const SET_FIELD_DESCRIPTION: Message = Message {
     message_id: "mb-cmd-object-set-field-description",
 };
+const MOVE_OBJECTS_LABEL: Message = Message {
+    message_id: "mb-cmd-object-move",
+};
+const MOVE_OBJECTS_DESCRIPTION: Message = Message {
+    message_id: "mb-cmd-object-move-description",
+};
+const DUPLICATE_LABEL: Message = Message {
+    message_id: "mb-cmd-object-duplicate",
+};
+const DUPLICATE_DESCRIPTION: Message = Message {
+    message_id: "mb-cmd-object-duplicate-description",
+};
 const DELETE_LABEL: Message = Message {
     message_id: "mb-cmd-object-delete",
 };
@@ -503,6 +623,26 @@ pub fn register(registry: &mut Registry) -> Result<()> {
             SET_FIELD_LABEL.message_id,
             SET_FIELD_DESCRIPTION.message_id,
             set_field,
+        ),
+    )?;
+    edit(
+        registry,
+        CommandSpec::new(
+            MOVE_OBJECTS,
+            MOVE_OBJECTS_LABEL.message_id,
+            MOVE_OBJECTS_DESCRIPTION.message_id,
+            move_objects,
+        )
+        .with_positional(["translation"])
+        .with_example(serde_json::json!({"translation": [1, 0, 0]})),
+    )?;
+    edit(
+        registry,
+        CommandSpec::new(
+            DUPLICATE,
+            DUPLICATE_LABEL.message_id,
+            DUPLICATE_DESCRIPTION.message_id,
+            duplicate,
         ),
     )?;
     edit(

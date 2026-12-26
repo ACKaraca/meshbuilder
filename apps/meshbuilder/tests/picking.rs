@@ -283,3 +283,63 @@ fn a_drag_of_an_arrow_moves_the_picked_face_by_one_command() {
     drop(window);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_rectangle_picks_components_and_a_selected_object_is_dragged() {
+    let (mut window, dir) = window("region");
+    let middle = window.place("\u{2068}\u{2069} viewport");
+    window.press("Zoom Extents");
+    let drag = |window: &mut Window, from: egui::Pos2, to: egui::Pos2| {
+        window.button(from, true);
+        window.frame(vec![egui::Event::PointerMoved(from + (to - from) * 0.5)]);
+        window.button(to, false);
+        window.frame(Vec::new());
+        window.frame(Vec::new());
+    };
+    // A picked face selects its object. The arrow along X moves that and leaves the mesh alone.
+    window.press("Faces");
+    window.click(middle);
+    window.press("Objects");
+    window.frame(vec![egui::Event::PointerMoved(middle)]);
+    let places = |w: &Window| -> Vec<_> {
+        let tab = w.app.active().unwrap();
+        let snapshot = w.app.tab(tab).unwrap().document().snapshot();
+        let objects = snapshot.iter_type(meshbuilder_model::scene::OBJECT);
+        let object = |values: &[_]| meshbuilder_model::scene::SceneObject::read(values).unwrap();
+        let places = objects.unwrap().map(|(_, o)| object(&o.values).placement);
+        places.map(|p| p.translation).collect()
+    };
+    let before = window.mesh();
+    let (dot, tip) = (window.text("\u{25cf}"), window.text("X"));
+    let grab = dot + (tip - dot) * 0.6;
+    drag(&mut window, grab, grab + (tip - dot));
+    let moved = places(&window)[0];
+    assert!(
+        moved.x > 0.05 && moved.y == 0.0 && moved.z == 0.0,
+        "{moved}"
+    );
+    assert_eq!(window.mesh(), before);
+
+    // A copy is selected at once, so the arrow moves it and not the object below it.
+    window.press("Duplicate");
+    window.frame(vec![egui::Event::PointerMoved(middle)]);
+    let grab = window.text("\u{25cf}") + (tip - dot) * 0.6;
+    drag(&mut window, grab, grab + (tip - dot));
+    let both = places(&window);
+    assert_eq!(both.len(), 2);
+    assert!(both.contains(&moved) && both.iter().any(|p| p.x > moved.x + 0.05));
+    window.press("Delete");
+    assert_eq!(places(&window), [moved]);
+
+    // A rectangle over everything picks the three faces in sight; Delete removes them.
+    window.press("Faces");
+    let half = egui::vec2(250.0, 200.0);
+    drag(&mut window, middle - half, middle + half);
+    window.press("Delete");
+    assert_eq!(window.faces(), 3);
+    // Nothing is picked any more: Delete does not fall back to the object.
+    window.press("Delete");
+    assert_eq!(window.faces(), 3);
+    drop(window);
+    let _ = std::fs::remove_dir_all(&dir);
+}
