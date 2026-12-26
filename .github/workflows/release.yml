@@ -5,6 +5,11 @@ name: release
 # the tag is created at that moment. Everyday builds are made locally, not here.
 on:
   workflow_dispatch:
+    inputs:
+      draft:
+        description: Leave a draft release; otherwise the zip is only kept with the run
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -40,7 +45,7 @@ jobs:
           taken=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
           # A leftover tag would make GitHub ignore the commit this release is built from.
           tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags" --jq '.[].name')
-          if grep -Fxq "v$version" <<< "$taken"$'\n'"$tags"; then
+          if ${{ inputs.draft }} && grep -Fxq "v$version" <<< "$taken"$'\n'"$tags"; then
             echo "::error::v$version is already a release, a draft or a tag. Delete a leftover draft, or raise the version in Cargo.toml."
             exit 1
           fi
@@ -84,7 +89,15 @@ jobs:
             taskkill //IM meshbuilder.exe
             wait $!
           done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: meshbuilder-windows-${{ github.sha }}
+          path: |
+            MeshBuilder-*.zip
+            SHA256SUMS
+          if-no-files-found: error
       - name: Leave a draft on the releases page
+        if: inputs.draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
