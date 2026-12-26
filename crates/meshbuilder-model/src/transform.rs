@@ -50,6 +50,12 @@ impl Matrix {
         Point3::from(self.linear * p.coords + self.offset)
     }
 
+    /// The way `v`, which has a direction and a length but no place, in the outer coordinates.
+    #[must_use]
+    pub fn vector(&self, v: &Vector3) -> Vector3 {
+        self.point(&Point3::from(*v)) - self.point(&Point3::origin())
+    }
+
     /// The map that applies `inner` first and `self` after it.
     #[must_use]
     pub fn after(&self, inner: &Self) -> Self {

@@ -35,6 +35,36 @@ pub mod codes {
         category: Category::NotFound,
         message_id: "mb-model-vertex-not-found",
     };
+    /// No edge joins the two vertices of the argument `edge`.
+    pub const EDGE_NOT_FOUND: ErrorCode = ErrorCode {
+        code: "mb.model.edge_not_found",
+        category: Category::NotFound,
+        message_id: "mb-model-edge-not-found",
+    };
+    /// The operation would leave no face.
+    pub const MESH_EMPTY: ErrorCode = ErrorCode {
+        code: "mb.model.mesh_empty",
+        category: Category::InvalidInput,
+        message_id: "mb-model-mesh-empty",
+    };
+    /// A merge needs two vertices.
+    pub const MERGE_TOO_FEW: ErrorCode = ErrorCode {
+        code: "mb.model.merge_too_few",
+        category: Category::InvalidInput,
+        message_id: "mb-model-merge-too-few",
+    };
+    /// The place on an edge is not between its ends.
+    pub const FACTOR_INVALID: ErrorCode = ErrorCode {
+        code: "mb.model.factor_invalid",
+        category: Category::InvalidInput,
+        message_id: "mb-model-factor-invalid",
+    };
+    /// No face beside the edge has four corners.
+    pub const LOOP_UNAVAILABLE: ErrorCode = ErrorCode {
+        code: "mb.model.loop_unavailable",
+        category: Category::InvalidInput,
+        message_id: "mb-model-loop-unavailable",
+    };
     /// The mesh has no face with the identifier of the argument `face`.
     pub const FACE_NOT_FOUND: ErrorCode = ErrorCode {
         code: "mb.model.face_not_found",
@@ -110,6 +140,11 @@ pub mod codes {
         IDS_EXHAUSTED,
         COMPONENT_ID_INVALID,
         VERTEX_NOT_FOUND,
+        EDGE_NOT_FOUND,
+        MESH_EMPTY,
+        MERGE_TOO_FEW,
+        FACTOR_INVALID,
+        LOOP_UNAVAILABLE,
         FACE_NOT_FOUND,
         FACE_DEGENERATE,
         DISTANCE_INVALID,

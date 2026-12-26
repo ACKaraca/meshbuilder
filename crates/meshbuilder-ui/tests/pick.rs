@@ -16,6 +16,7 @@ use meshbuilder_commands::object::CREATE;
 use meshbuilder_model::mesh::newell;
 use meshbuilder_model::scene;
 use meshbuilder_ui::pick::{Component, Mode, Pointer, pick};
+use meshbuilder_ui::region::{Region, pick_region};
 use serde_json::{Value, json};
 
 struct Scene {
@@ -164,5 +165,39 @@ fn another_object_hides_components_and_a_click_can_be_kept_to_one_object() {
         assert_eq!(face(Some(back)), None);
         let vertex = pick(&snapshot, &pointer, Mode::Vertex, Some(back)).unwrap();
         assert_eq!(vertex, None);
+    }
+}
+
+#[test]
+fn a_region_takes_what_lies_inside_and_to_the_left_what_it_touches() {
+    let mut scene = Scene::new();
+    let object = scene.create(json!({"shape": "box"}));
+    let other = scene.create(json!({"shape": "plane", "position": [0, 0, 40]}));
+    let snapshot = scene.document.snapshot();
+    for view in views() {
+        let pointer = beside(&view, &Point3::origin(), 0.0);
+        let picked = |start, end, mode, first, only| {
+            let region = Region::new(start, end);
+            let hit = pick_region(&snapshot, &pointer, &region, mode, first, only).unwrap();
+            hit.map(|(object, components)| (object, components.len()))
+        };
+        // The whole box, and only the parts of it that look at the viewer.
+        let (low, high) = ([-300.0, -300.0], [300.0, 300.0]);
+        for (mode, count) in [(Mode::Vertex, 7), (Mode::Edge, 9), (Mode::Face, 3)] {
+            for (start, end) in [(low, high), (high, low)] {
+                let hit = picked(start, end, mode, None, false);
+                assert_eq!(hit, Some((object, count)), "{mode:?}");
+            }
+            assert_eq!(picked(low, high, mode, Some(other), true), None);
+        }
+        assert_eq!(picked(low, high, Mode::Object, None, false), None);
+        // A small region on one face holds nothing and touches that face only.
+        let (low, high) = ([-5.0, -20.0], [5.0, -10.0]);
+        assert_eq!(picked(low, high, Mode::Face, None, false), None);
+        assert_eq!(
+            picked(high, low, Mode::Face, None, false),
+            Some((object, 1))
+        );
+        assert_eq!(picked(high, low, Mode::Vertex, None, false), None);
     }
 }

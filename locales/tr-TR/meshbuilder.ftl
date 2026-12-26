@@ -22,3 +22,7 @@ mb-app-menu-model = Model
 mb-app-export-title = Mesh dışa aktar
 mb-app-export-filter-obj = OBJ dosyası
 mb-app-export-filter-stl = STL dosyası
+mb-app-tool-subdivide = Böl
+mb-app-tool-loop = Döngü Kes
+mb-app-tool-merge = Birleştir
+mb-app-tool-duplicate = Kopyala

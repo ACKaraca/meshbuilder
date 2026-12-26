@@ -21,3 +21,7 @@ mb-app-menu-model = Model
 mb-app-export-title = Export mesh
 mb-app-export-filter-obj = OBJ file
 mb-app-export-filter-stl = STL file
+mb-app-tool-subdivide = Subdivide
+mb-app-tool-loop = Loop Cut
+mb-app-tool-merge = Merge
+mb-app-tool-duplicate = Duplicate

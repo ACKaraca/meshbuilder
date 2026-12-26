@@ -17,9 +17,15 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "mb-ui-no-components",
     };
+    /// The loop command was started with none or several picked edges.
+    pub const NOT_ONE_EDGE: ErrorCode = ErrorCode {
+        code: "mb.ui.not_one_edge",
+        category: Category::InvalidInput,
+        message_id: "mb-ui-not-one-edge",
+    };
 
     /// Every code of this crate.
-    pub const ALL: &[ErrorCode] = &[NO_FACES, NO_COMPONENTS];
+    pub const ALL: &[ErrorCode] = &[NO_FACES, NO_COMPONENTS, NOT_ONE_EDGE];
 }
 
 #[cfg(test)]

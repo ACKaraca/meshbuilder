@@ -17,6 +17,7 @@ pub mod mesh;
 pub mod ops;
 pub mod primitive;
 pub mod scene;
+pub mod topology;
 pub mod transform;
 
 pub use identity::ComponentId;

@@ -17,8 +17,8 @@ use arc_command::Clock;
 use arc_doc::package::LockOwner;
 use arc_gpu::extract::Extractor as Extract;
 use arc_ui::{Axis, Binding, Dock, DockLayout, Menu, MenuItem};
-use meshbuilder_commands::mesh::{EXTRUDE, INSET};
-use meshbuilder_commands::object::{CREATE, DELETE, SET_FIELD};
+use meshbuilder_commands::mesh::{EXTRUDE, INSET, LOOP, MERGE, SUBDIVIDE};
+use meshbuilder_commands::object::{CREATE, DELETE, DUPLICATE, SET_FIELD};
 use meshbuilder_io::EXPORT_MESH;
 use meshbuilder_model::scene::OBJECT;
 use meshbuilder_ui::interaction::MeshInteraction;
@@ -74,6 +74,18 @@ const TOOL_EXTRUDE: Message = Message {
 };
 const TOOL_INSET: Message = Message {
     message_id: "mb-app-tool-inset",
+};
+const TOOL_SUBDIVIDE: Message = Message {
+    message_id: "mb-app-tool-subdivide",
+};
+const TOOL_LOOP: Message = Message {
+    message_id: "mb-app-tool-loop",
+};
+const TOOL_MERGE: Message = Message {
+    message_id: "mb-app-tool-merge",
+};
+const TOOL_DUPLICATE: Message = Message {
+    message_id: "mb-app-tool-duplicate",
 };
 const TOOL_DELETE: Message = Message {
     message_id: "mb-app-tool-delete",
@@ -206,7 +218,12 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
     let mut menu = shell::default_menu()?.items().to_vec();
     menu.push(MenuItem::Submenu {
         label: MENU_MODEL.message_id.into(),
-        items: vec![item(DELETE), MenuItem::Separator, item(EXPORT_MESH)],
+        items: vec![
+            item(DUPLICATE),
+            item(DELETE),
+            MenuItem::Separator,
+            item(EXPORT_MESH),
+        ],
     });
     Ok(ShellConfig {
         layout: DockLayout::new(root, Vec::new())?,
@@ -216,6 +233,8 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
             binding("Ctrl+O", app::FILE_OPEN),
             binding("Ctrl+S", app::FILE_SAVE),
             binding("Ctrl+Shift+S", app::FILE_SAVE_AS),
+            binding("Ctrl+D", DUPLICATE),
+            binding("Delete", DELETE),
             binding("Ctrl+W", app::FILE_CLOSE),
             binding("Ctrl+Q", app::APP_QUIT),
         ],
@@ -232,7 +251,11 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
             ToolItem::Separator,
             button(&TOOL_EXTRUDE, EXTRUDE),
             button(&TOOL_INSET, INSET),
+            button(&TOOL_SUBDIVIDE, SUBDIVIDE),
+            button(&TOOL_LOOP, LOOP),
+            button(&TOOL_MERGE, MERGE),
             ToolItem::Separator,
+            button(&TOOL_DUPLICATE, DUPLICATE),
             button(&TOOL_DELETE, DELETE),
             button(&TOOL_UNDO, app::EDIT_UNDO),
             button(&TOOL_REDO, app::EDIT_REDO),
