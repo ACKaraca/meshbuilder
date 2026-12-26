@@ -11,9 +11,15 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "mb-ui-no-faces",
     };
+    /// The move command was started in a component mode without a picked component.
+    pub const NO_COMPONENTS: ErrorCode = ErrorCode {
+        code: "mb.ui.no_components",
+        category: Category::InvalidInput,
+        message_id: "mb-ui-no-components",
+    };
 
     /// Every code of this crate.
-    pub const ALL: &[ErrorCode] = &[NO_FACES];
+    pub const ALL: &[ErrorCode] = &[NO_FACES, NO_COMPONENTS];
 }
 
 #[cfg(test)]

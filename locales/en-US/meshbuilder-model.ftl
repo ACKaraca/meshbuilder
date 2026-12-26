@@ -5,6 +5,7 @@ mb-model-mesh-invalid = The mesh is damaged: a face or a vertex breaks a rule of
 mb-model-limit-exceeded = The mesh would hold more { $what } than allowed.
 mb-model-ids-exhausted = No free identifier was found for a new vertex or face.
 mb-model-component-id-invalid = This is not a vertex or face identifier.
+mb-model-vertex-not-found = The mesh has no vertex { $vertex }.
 mb-model-face-not-found = The mesh has no face { $face }.
 mb-model-face-degenerate = The face { $face } has no area or no usable corner, so it cannot be edited.
 mb-model-distance-invalid = The distance must be a number other than zero; an inset needs a positive one.

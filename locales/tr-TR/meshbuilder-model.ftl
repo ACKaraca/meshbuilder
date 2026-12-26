@@ -6,6 +6,7 @@ mb-model-mesh-invalid = Mesh bozuk: bir yüzey ya da nokta yapı kurallarına uy
 mb-model-limit-exceeded = Mesh izin verilenden fazla öğe içerirdi: { $what }.
 mb-model-ids-exhausted = Yeni bir nokta ya da yüzey için boş kimlik bulunamadı.
 mb-model-component-id-invalid = Bu bir nokta ya da yüzey kimliği değil.
+mb-model-vertex-not-found = Mesh içinde { $vertex } noktası yok.
 mb-model-face-not-found = Mesh içinde { $face } yüzeyi yok.
 mb-model-face-degenerate = { $face } yüzeyinin alanı ya da kullanılabilir köşesi olmadığı için düzenlenemiyor.
 mb-model-distance-invalid = Mesafe sıfırdan farklı bir sayı olmalı; içe alma için pozitif olmalı.

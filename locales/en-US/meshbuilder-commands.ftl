@@ -21,5 +21,7 @@ mb-cmd-mesh-extrude = Extrude faces
 mb-cmd-mesh-extrude-description = Moves faces along their normals and joins them to the rest with new side faces.
 mb-cmd-mesh-inset = Inset faces
 mb-cmd-mesh-inset-description = Moves the sides of faces inward and fills the border with new faces.
+mb-cmd-mesh-move = Move components
+mb-cmd-mesh-move-description = Moves vertices, and faces with their corners, by a distance along X, Y and Z of the object.
 mb-cmd-mesh-faces = List faces
 mb-cmd-mesh-faces-description = Lists the faces of an object with their identifiers, centers and normals.

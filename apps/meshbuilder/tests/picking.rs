@@ -24,6 +24,8 @@ struct Window {
     ctx: egui::Context,
     /// What the shell asked the platform for.
     requests: Vec<Request>,
+    /// The texts of the last frame and their middles.
+    texts: Vec<(String, egui::Pos2)>,
 }
 
 impl Window {
@@ -46,21 +48,39 @@ impl Window {
         let output = self.shell.frame(&mut self.app, &self.ctx, input);
         self.requests.extend(output.requests);
         let mut full = output.full;
+        let text = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Text(t) => Some((
+                t.galley.text().to_owned(),
+                t.visual_bounding_rect().center(),
+            )),
+            _ => None,
+        };
+        self.texts = full.shapes.iter().filter_map(text).collect();
         full.textures_delta.clear();
         let nodes = full.platform_output.accesskit_update.unwrap().nodes;
         nodes.into_iter().map(|(_, node)| node).collect()
     }
 
-    fn click(&mut self, pos: egui::Pos2) {
-        let button = |pressed| egui::Event::PointerButton {
+    fn button(&mut self, pos: egui::Pos2, pressed: bool) {
+        let button = egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        self.frame(vec![egui::Event::PointerMoved(pos), button(true)]);
-        self.frame(vec![button(false)]);
+        self.frame(vec![egui::Event::PointerMoved(pos), button]);
+    }
+
+    fn click(&mut self, pos: egui::Pos2) {
+        self.button(pos, true);
+        self.button(pos, false);
         self.frame(Vec::new());
+    }
+
+    /// Where the viewport shows the text `text`.
+    fn text(&mut self, text: &str) -> egui::Pos2 {
+        self.frame(Vec::new());
+        self.texts.iter().find(|(t, _)| t == text).unwrap().1
     }
 
     /// The middle of the first control whose name starts with `name`.
@@ -100,6 +120,17 @@ impl Window {
         self.frame(Vec::new());
     }
 
+    fn mesh(&self) -> meshbuilder_model::PolyMesh {
+        let tab = self.app.active().unwrap();
+        let snapshot = self.app.tab(tab).unwrap().document().snapshot();
+        let mut objects = snapshot
+            .iter_type(meshbuilder_model::scene::OBJECT)
+            .unwrap();
+        let id = objects.next().unwrap().1.id;
+        let mesh = meshbuilder_model::scene::mesh_of(&snapshot, id, &Limits::DEFAULT);
+        mesh.unwrap().unwrap()
+    }
+
     /// The faces of the only object.
     fn faces(&self) -> usize {
         let session = Session::new(Surface::Automation, [Permission::Read]);
@@ -117,9 +148,9 @@ impl Window {
     }
 }
 
-#[test]
-fn a_picked_face_is_extruded_alone() {
-    let dir = std::env::temp_dir().join(format!("meshbuilder-pick-{}", std::process::id()));
+/// A window with a new document that holds one box, and its data directory.
+fn window(name: &str) -> (Window, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("meshbuilder-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let owner = LockOwner {
@@ -147,12 +178,19 @@ fn a_picked_face_is_extruded_alone() {
     let shell = Shell::new(&app, meshbuilder::config(1).unwrap(), None);
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
-    let mut window = Window {
+    let window = Window {
         app,
         shell,
         ctx,
         requests: Vec::new(),
+        texts: Vec::new(),
     };
+    (window, dir)
+}
+
+#[test]
+fn a_picked_face_is_extruded_alone() {
+    let (mut window, dir) = window("pick");
     assert_eq!(window.faces(), 6);
 
     // Nothing is picked: the command does not fall back to the whole mesh.
@@ -183,6 +221,65 @@ fn a_picked_face_is_extruded_alone() {
     window.answer(EXPORT_MESH);
     let dialog = |r: &Request| matches!(r, Request::PathDialog { .. });
     assert!(window.requests.iter().any(dialog));
+    drop(window);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_drag_of_an_arrow_moves_the_picked_face_by_one_command() {
+    let (mut window, dir) = window("move");
+    let middle = window.place("\u{2068}\u{2069} viewport");
+    window.frame(vec![egui::Event::PointerMoved(middle)]);
+    window.frame(vec![egui::Event::Text("4".into())]);
+    window.press("Zoom Extents");
+    window.click(middle);
+
+    // A click on a handle moves and picks nothing, and Escape drops a drag.
+    let before = window.mesh();
+    let (dot, tip) = (window.text("\u{25cf}"), window.text("Z"));
+    let grab = dot + (tip - dot) * 0.6;
+    window.click(grab);
+    window.click(dot);
+    window.button(grab, true);
+    window.frame(vec![egui::Event::PointerMoved(grab + (tip - dot))]);
+    let key = |pressed| egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    window.frame(vec![key(true)]);
+    window.frame(vec![key(false)]);
+    window.button(grab + (tip - dot), false);
+    window.frame(Vec::new());
+    assert_eq!(window.mesh(), before);
+    let revision = |w: &Window| {
+        let tab = w.app.active().unwrap();
+        w.app.tab(tab).unwrap().document().snapshot().revision()
+    };
+    let old = revision(&window);
+    assert_eq!(window.text("\u{25cf}"), dot, "still picked");
+    window.button(grab, true);
+    for part in [0.3, 0.6, 1.0] {
+        window.frame(vec![egui::Event::PointerMoved(grab + (tip - dot) * part)]);
+    }
+    window.button(grab + (tip - dot), false);
+    window.frame(Vec::new());
+    assert_eq!(revision(&window), old + 1, "one command for one drag");
+    let after = window.mesh();
+    assert_eq!(after.faces(), before.faces());
+    let ways: Vec<_> = before
+        .vertices()
+        .iter()
+        .zip(after.vertices())
+        .map(|((_, from), (_, to))| to - from)
+        .filter(|way| way.norm() > 0.0)
+        .collect();
+    assert_eq!(ways.len(), 4);
+    for way in &ways {
+        assert!(way.x.abs() < 1e-9 && way.y.abs() < 1e-9 && way.z > 0.05);
+    }
     drop(window);
     let _ = std::fs::remove_dir_all(&dir);
 }
