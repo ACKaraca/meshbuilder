@@ -61,34 +61,45 @@ impl Pointer {
         -self.camera.world_to_view_point(p).z
     }
 
-    /// Where `p` shows, in pixels from the middle of the view; `None` for a point the camera
-    /// does not see because it is too near or behind.
-    fn on_screen(&self, p: &Point3) -> Option<[f64; 2]> {
-        let view = self.camera.world_to_view_point(p);
-        let depth = -view.z;
-        if depth < self.camera.near() {
-            return None;
-        }
-        let scale = match self.camera.projection() {
+    /// The pixels one unit spans at `p`; `None` for a point the camera does not see because it is
+    /// too near or behind.
+    fn scale(&self, p: &Point3) -> Option<f64> {
+        let depth = self.depth(p);
+        (depth >= self.camera.near()).then(|| match self.camera.projection() {
             Projection::Perspective { .. } => {
                 self.pixels_per_unit * self.depth(&self.camera.target()) / depth
             }
             Projection::Orthographic { .. } => self.pixels_per_unit,
-        };
+        })
+    }
+
+    /// The length one pixel spans at `p`.
+    pub(crate) fn pixel_at(&self, p: &Point3) -> Option<f64> {
+        self.scale(p).map(|s| 1.0 / s).filter(|l| l.is_finite())
+    }
+
+    /// Where `p` shows, in pixels from the middle of the view; `None` for a point the camera
+    /// does not see.
+    pub(crate) fn on_screen(&self, p: &Point3) -> Option<[f64; 2]> {
+        let (view, scale) = (self.camera.world_to_view_point(p), self.scale(p)?);
         Some([view.x * scale, view.y * scale])
     }
 
-    /// The line of sight through `p` and the distance of `p` on it.
-    fn sight(&self, p: &Point3) -> Result<(Ray, f64)> {
-        let (origin, direction): (Point3, Vector3) = match self.camera.projection() {
-            Projection::Perspective { .. } => (self.camera.eye(), p - self.camera.eye()),
+    /// The line of sight through `p`: its start, its unit direction and the distance of `p`;
+    /// `None` for the eye itself.
+    pub(crate) fn sight(&self, p: &Point3) -> Option<(Point3, Vector3, f64)> {
+        let start = match self.camera.projection() {
+            Projection::Perspective { .. } => self.camera.eye(),
             Projection::Orthographic { .. } => {
-                let forward = self.camera.forward();
-                let origin = p + forward * (self.camera.near() - self.depth(p));
-                (origin, forward)
+                p + self.camera.forward() * (self.camera.near() - self.depth(p))
             }
         };
-        Ok((Ray::new(origin, direction)?, (p - origin).norm()))
+        let way = p - start;
+        let direction = match self.camera.projection() {
+            Projection::Perspective { .. } => way.try_normalize(0.0)?,
+            Projection::Orthographic { .. } => self.camera.forward(),
+        };
+        Some((start, direction, way.norm()))
     }
 }
 
@@ -141,7 +152,7 @@ fn placed(snapshot: &Snapshot) -> Result<Vec<Placed>> {
 
 /// The nearest place to the origin of the screen segment `a`-`b`: its distance and its part of
 /// the way from `a` to `b`.
-fn nearest(a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
+pub(crate) fn nearest(a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let length = dx * dx + dy * dy;
     let part = if length > 0.0 {
@@ -240,8 +251,10 @@ pub fn pick(
     };
     let wanted = |object: ObjectId| only.is_none_or(|o| o == object);
     if mode == Mode::Face {
-        let (ray, _) = pointer.sight(&pointer.at)?;
-        return Ok(first(&ray)?
+        let Some((start, direction, _)) = pointer.sight(&pointer.at) else {
+            return Ok(None);
+        };
+        return Ok(first(&Ray::new(start, direction)?)?
             .filter(|(_, placed, _)| wanted(placed.object))
             .and_then(|(_, placed, triangle)| {
                 Some((placed.object, Component::Face(placed.face_of(triangle)?)))
@@ -258,8 +271,12 @@ pub fn pick(
         .collect();
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
     for (_, point, component) in found {
-        let (ray, distance) = pointer.sight(&point)?;
-        if first(&ray)?.is_none_or(|(hit, _, _)| hit >= distance * (1.0 - TOUCH)) {
+        let Some((start, direction, distance)) = pointer.sight(&point) else {
+            continue;
+        };
+        if first(&Ray::new(start, direction)?)?
+            .is_none_or(|(hit, _, _)| hit >= distance * (1.0 - TOUCH))
+        {
             return Ok(Some(component));
         }
     }

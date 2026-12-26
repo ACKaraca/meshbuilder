@@ -62,8 +62,8 @@ graph TD
   parameters and keeps the identifiers. An operation derives the identifiers of new components from
   the operation and the components they come from, and leaves those it does not touch alone.
 - **Commands.** `meshbuilder.primitive.create`; `meshbuilder.object.instance`, `transform`,
-  `parent`, `set_field` and `delete`; `meshbuilder.mesh.extrude_faces`, `inset_faces` and the query
-  `faces`; `meshbuilder.file.export_mesh`. A number without a unit is in meters or radians.
+  `parent`, `set_field` and `delete`; `meshbuilder.mesh.extrude_faces`, `inset_faces`, `move` and
+  the query `faces`; `meshbuilder.file.export_mesh`. A number without a unit is in meters or radians.
 - **Export.** OBJ and STL hold triangles; faces with more corners are triangulated, and the loss
   report counts them.
 - **Applications.** `meshbuilder-cli` runs the shared subcommands of the suite. `meshbuilder` shows
@@ -75,10 +75,14 @@ graph TD
   leaves in place stays picked. Extrude and inset act on the picked faces when they name neither an
   object nor faces, and refuse to run in a component mode without one. Escape drops the picked
   components first and the selected object second.
+- **Moving components.** Handles stand in the middle of the picked components: an arrow along each
+  axis of the scene and a dot that moves in the plane of the view. A drag shows the edges at the
+  moving vertices and the distance; its release runs one `meshbuilder.mesh.move`, and Escape drops
+  it. The command typed without components moves the picked ones.
 
 Edited geometry is one value of the mesh object. The chunked assets of
 [ADR-0006](../adr/0006-dense-geometry-as-chunked-assets.md), modifiers, import, region
-selection of components and commands on vertices and edges are not implemented.
+selection of components, snapping of a drag and handles that rotate or scale are not implemented.
 
 ## Use of `arc-core`
 

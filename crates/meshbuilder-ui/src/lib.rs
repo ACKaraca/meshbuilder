@@ -1,7 +1,8 @@
 //! The interface of MeshBuilder on the components of `arc-ui` and `arc-app`: picking of vertices,
-//! edges and faces ([`pick`]) and the controller of the viewport and the command line that acts
+//! edges and faces ([`pick`]), the handles that move them ([`gizmo`]) and the controller of the viewport and the command line that acts
 //! on what is picked ([`interaction`]). The application wires them.
 
 pub mod error;
+pub mod gizmo;
 pub mod interaction;
 pub mod pick;

@@ -15,9 +15,9 @@ use arc_doc::package::LockOwner;
 use arc_doc::{Snapshot, compare};
 use arc_gpu::RenderItem;
 use meshbuilder::extract::{dependents, extract};
-use meshbuilder_commands::mesh::EXTRUDE;
+use meshbuilder_commands::mesh::{EXTRUDE, MOVE};
 use meshbuilder_commands::object::{CREATE, INSTANCE, PARENT, TRANSFORM};
-use meshbuilder_model::scene::OBJECT;
+use meshbuilder_model::scene::{OBJECT, mesh_of};
 use serde_json::{Value, json};
 
 fn application(dir: &Path) -> Application {
@@ -108,8 +108,24 @@ fn a_scene_is_drawn_saved_and_reopened_with_the_same_content() {
         assert_eq!(again.len(), 2, "{command}");
     }
 
+    // The top of a box on its bottom: four faces without an area, corners on one place.
+    let flat = run(CREATE, json!({"shape": "box", "position": [0, 3, 0]}));
+    let mesh = mesh_of(&document.snapshot(), id(&flat["id"]), &Limits::DEFAULT);
+    let mesh = mesh.unwrap().unwrap();
+    let z = |f: fn(f64, f64) -> f64| mesh.vertices().iter().map(|(_, p)| p.z).reduce(f).unwrap();
+    let (low, high) = (z(f64::min), z(f64::max));
+    let top: Vec<String> = mesh
+        .vertices()
+        .iter()
+        .filter(|(_, p)| p.z == high)
+        .map(|(id, _)| id.to_string())
+        .collect();
+    assert_eq!(top.len(), 4);
+    let down = json!({"id": flat["id"], "vertices": top, "translation": [0, 0, low - high]});
+    run(MOVE, down);
+
     let modeled = document.snapshot();
-    assert_eq!(drawn(&modeled), [(1, 1); 3]);
+    assert_eq!(drawn(&modeled), [(1, 1); 4]);
     app.save_as(tab, &path).unwrap();
     drop(app);
 
@@ -117,7 +133,7 @@ fn a_scene_is_drawn_saved_and_reopened_with_the_same_content() {
     let tab = app.open(&path).unwrap();
     let reopened = app.tab(tab).unwrap().document().snapshot();
     assert!(compare(&modeled, &reopened).is_empty());
-    assert_eq!(drawn(&reopened), [(1, 1); 3]);
+    assert_eq!(drawn(&reopened), [(1, 1); 4]);
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }

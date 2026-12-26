@@ -1,4 +1,5 @@
-//! Commands on the mesh of a scene object: extrude and inset faces, list faces.
+//! Commands on the mesh of a scene object: extrude and inset faces, move
+//! vertices and faces, list faces.
 //!
 //! An edit turns a primitive into an edited mesh with the same vertex and face identifiers. An
 //! edit of a mesh that several objects share shows on all of them. Points and distances are in
@@ -11,7 +12,7 @@ use arc_command::{
 };
 use arc_doc::Snapshot;
 use meshbuilder_model::mesh::newell;
-use meshbuilder_model::ops::{extrude_faces, inset_faces};
+use meshbuilder_model::ops::{extrude_faces, inset_faces, move_components};
 use meshbuilder_model::scene::{self, MeshData, SceneObject};
 use meshbuilder_model::{ComponentId, PolyMesh};
 use schemars::JsonSchema;
@@ -25,6 +26,8 @@ use crate::{Message, edit, quantity, targets};
 pub const EXTRUDE: &str = "meshbuilder.mesh.extrude_faces";
 /// Insets faces.
 pub const INSET: &str = "meshbuilder.mesh.inset_faces";
+/// Moves vertices and faces.
+pub const MOVE: &str = "meshbuilder.mesh.move";
 /// Lists the faces of a mesh.
 pub const FACES: &str = "meshbuilder.mesh.faces";
 
@@ -41,6 +44,25 @@ pub struct EditFaces {
     #[serde(default)]
     pub id: Option<IdParam>,
     /// The face identifiers as `meshbuilder.mesh.faces` lists them; every face when empty.
+    #[serde(default)]
+    #[schemars(length(max = 1_000_000))]
+    pub faces: Vec<String>,
+}
+
+/// Parameters of [`MOVE`].
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveComponents {
+    /// The way along X, Y and Z of the object, in meters.
+    pub translation: [f64; 3],
+    /// The scene object; the selected one by default.
+    #[serde(default)]
+    pub id: Option<IdParam>,
+    /// The vertex identifiers; every vertex when `faces` is empty as well.
+    #[serde(default)]
+    #[schemars(length(max = 1_000_000))]
+    pub vertices: Vec<String>,
+    /// The face identifiers as `meshbuilder.mesh.faces` lists them; their corners move.
     #[serde(default)]
     #[schemars(length(max = 1_000_000))]
     pub faces: Vec<String>,
@@ -74,20 +96,21 @@ fn mesh_id(snapshot: &Snapshot, object: ObjectId) -> Result<ObjectId> {
 
 type Operation = fn(&PolyMesh, &[ComponentId], f64, u128, &Limits) -> Result<PolyMesh>;
 
-fn edit_faces(ctx: &mut Context<'_>, p: &EditFaces, operation: Operation) -> Result<Edited> {
+fn components(texts: &[String]) -> Result<Vec<ComponentId>> {
+    texts.iter().map(|text| text.parse()).collect()
+}
+
+/// Replaces the mesh of `object` by what `operation` makes of it.
+fn edit_mesh(
+    ctx: &mut Context<'_>,
+    object: ObjectId,
+    operation: impl FnOnce(&PolyMesh, &Limits) -> Result<PolyMesh>,
+) -> Result<Edited> {
     let limits = *ctx.limits();
-    let object = target(ctx, p.id)?;
-    let distance = quantity(ctx, &p.distance, Dimension::LENGTH)?.value();
-    let faces = p
-        .faces
-        .iter()
-        .map(|text| text.parse())
-        .collect::<Result<Vec<ComponentId>>>()?;
-    let seed: ObjectId = ctx.new_id();
     let txn = ctx.txn()?;
     let id = mesh_id(txn.snapshot(), object)?;
     let mesh = MeshData::of(txn.snapshot(), id, &limits)?.mesh(id, &limits)?;
-    let edited = operation(&mesh, &faces, distance, seed.as_u128(), &limits)?;
+    let edited = operation(&mesh, &limits)?;
     let result = Edited {
         id: IdParam(object),
         vertices: edited.vertices().len(),
@@ -95,6 +118,24 @@ fn edit_faces(ctx: &mut Context<'_>, p: &EditFaces, operation: Operation) -> Res
     };
     write_mesh(txn, id, &MeshData::Edited(edited))?;
     Ok(result)
+}
+
+fn move_mesh(ctx: &mut Context<'_>, p: &MoveComponents) -> Result<Edited> {
+    let object = target(ctx, p.id)?;
+    let (vertices, faces) = (components(&p.vertices)?, components(&p.faces)?);
+    edit_mesh(ctx, object, |mesh, limits| {
+        move_components(mesh, &vertices, &faces, p.translation.into(), limits)
+    })
+}
+
+fn edit_faces(ctx: &mut Context<'_>, p: &EditFaces, operation: Operation) -> Result<Edited> {
+    let object = target(ctx, p.id)?;
+    let distance = quantity(ctx, &p.distance, Dimension::LENGTH)?.value();
+    let faces = components(&p.faces)?;
+    let seed: ObjectId = ctx.new_id();
+    edit_mesh(ctx, object, |mesh, limits| {
+        operation(mesh, &faces, distance, seed.as_u128(), limits)
+    })
 }
 
 const fn default_limit() -> u32 {
@@ -194,6 +235,12 @@ const INSET_LABEL: Message = Message {
 const INSET_DESCRIPTION: Message = Message {
     message_id: "mb-cmd-mesh-inset-description",
 };
+const MOVE_LABEL: Message = Message {
+    message_id: "mb-cmd-mesh-move",
+};
+const MOVE_DESCRIPTION: Message = Message {
+    message_id: "mb-cmd-mesh-move-description",
+};
 const FACES_LABEL: Message = Message {
     message_id: "mb-cmd-mesh-faces",
 };
@@ -227,6 +274,17 @@ pub fn register(registry: &mut Registry) -> Result<()> {
         )
         .with_positional(["distance"])
         .with_example(serde_json::json!({"distance": 0.1})),
+    )?;
+    edit(
+        registry,
+        CommandSpec::new(
+            MOVE,
+            MOVE_LABEL.message_id,
+            MOVE_DESCRIPTION.message_id,
+            |ctx, p: MoveComponents| move_mesh(ctx, &p),
+        )
+        .with_positional(["translation"])
+        .with_example(serde_json::json!({"translation": [0, 0, 0.5]})),
     )?;
     registry.register(
         CommandSpec::new(

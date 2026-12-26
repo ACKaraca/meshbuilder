@@ -22,5 +22,7 @@ mb-cmd-mesh-extrude = Yüzeyleri çek
 mb-cmd-mesh-extrude-description = Yüzeyleri normalleri boyunca taşır ve kalan yüzeylere yeni yan yüzeylerle bağlar.
 mb-cmd-mesh-inset = Yüzeyleri içe al
 mb-cmd-mesh-inset-description = Yüzeylerin kenarlarını içe taşır ve aradaki kuşağı yeni yüzeylerle doldurur.
+mb-cmd-mesh-move = Bileşenleri taşı
+mb-cmd-mesh-move-description = Noktaları ve köşeleriyle birlikte yüzeyleri nesnenin X, Y ve Z eksenleri boyunca verilen uzaklık kadar taşır.
 mb-cmd-mesh-faces = Yüzeyleri listele
 mb-cmd-mesh-faces-description = Nesnenin yüzeylerini kimlikleri, merkezleri ve normalleriyle listeler.

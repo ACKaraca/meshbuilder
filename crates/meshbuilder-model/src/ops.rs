@@ -127,6 +127,39 @@ pub fn extrude_faces(
     PolyMesh::new(vertices, out, limits)
 }
 
+/// Moves `vertices` and the corners of `faces` (every vertex when both are empty) by `offset`.
+///
+/// # Errors
+/// `mb.model.vertex_not_found`, `mb.model.face_not_found` and the errors of [`PolyMesh::new`],
+/// such as `mb.model.mesh_invalid` for a position that is not finite.
+pub fn move_components(
+    mesh: &PolyMesh,
+    vertices: &[ComponentId],
+    faces: &[ComponentId],
+    offset: Vector3,
+    limits: &Limits,
+) -> Result<PolyMesh> {
+    let mut wanted: HashSet<ComponentId> = vertices.iter().copied().collect();
+    let mut corners: HashSet<u32> = HashSet::new();
+    if !faces.is_empty() {
+        for index in select(mesh, faces)? {
+            corners.extend(mesh.faces().get(index).into_iter().flat_map(|(_, c)| c));
+        }
+    }
+    let every = vertices.is_empty() && faces.is_empty();
+    let moved = (0..)
+        .zip(mesh.vertices())
+        .map(|(index, (id, position))| {
+            let moves = wanted.remove(id) || corners.contains(&index) || every;
+            (*id, if moves { position + offset } else { *position })
+        })
+        .collect();
+    if let Some(id) = wanted.iter().min() {
+        return Err(Error::new(codes::VERTEX_NOT_FOUND).with_arg("vertex", id.to_string()));
+    }
+    PolyMesh::new(moved, mesh.faces().to_vec(), limits)
+}
+
 /// Shrinks each of `faces` (every face when empty) in its plane, every side by `distance`, and
 /// surrounds it with one quadrilateral per side.
 ///

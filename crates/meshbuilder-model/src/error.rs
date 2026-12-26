@@ -29,6 +29,12 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "mb-model-component-id-invalid",
     };
+    /// The mesh has no vertex with the identifier of the argument `vertex`.
+    pub const VERTEX_NOT_FOUND: ErrorCode = ErrorCode {
+        code: "mb.model.vertex_not_found",
+        category: Category::NotFound,
+        message_id: "mb-model-vertex-not-found",
+    };
     /// The mesh has no face with the identifier of the argument `face`.
     pub const FACE_NOT_FOUND: ErrorCode = ErrorCode {
         code: "mb.model.face_not_found",
@@ -103,6 +109,7 @@ pub mod codes {
         LIMIT_EXCEEDED,
         IDS_EXHAUSTED,
         COMPONENT_ID_INVALID,
+        VERTEX_NOT_FOUND,
         FACE_NOT_FOUND,
         FACE_DEGENERATE,
         DISTANCE_INVALID,

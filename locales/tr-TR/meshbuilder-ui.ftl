@@ -5,3 +5,4 @@ mb-ui-mode-vertex = Noktalar
 mb-ui-mode-edge = Kenarlar
 mb-ui-mode-face = Yüzeyler
 mb-ui-no-faces = Seçili yüzey yok. Yüzeyler'i seçin, bir yüzeye tıklayın ve yeniden deneyin.
+mb-ui-no-components = Seçili bir şey yok. Bir noktaya, kenara ya da yüzeye tıklayın ve yeniden deneyin.

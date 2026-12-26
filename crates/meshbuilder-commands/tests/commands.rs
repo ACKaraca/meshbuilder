@@ -10,7 +10,7 @@ use arc_base::math::Point3;
 use arc_command::UndoBehavior;
 use arc_doc::compare;
 use common::{Env, id};
-use meshbuilder_commands::mesh::{EXTRUDE, FACES, INSET};
+use meshbuilder_commands::mesh::{EXTRUDE, FACES, INSET, MOVE};
 use meshbuilder_commands::object::{CREATE, DELETE, INSTANCE, PARENT, SET_FIELD, TRANSFORM};
 use meshbuilder_io::EXPORT_MESH;
 use meshbuilder_model::scene::{self, MESH, OBJECT, SceneObject};
@@ -59,6 +59,10 @@ fn undo_and_redo_restore_every_command_exactly() {
         (
             INSET,
             json!({"id": a["id"], "faces": [face], "distance": "10 cm"}),
+        ),
+        (
+            MOVE,
+            json!({"id": a["id"], "faces": [face], "translation": [0, 0, 1]}),
         ),
         (DELETE, json!({"objects": [a["id"]]})),
     ];
@@ -129,6 +133,47 @@ fn an_edit_keeps_the_identifiers_of_the_primitive_and_shows_on_every_instance() 
     assert_eq!((count(&env, OBJECT), count(&env, MESH)), (1, 1));
     env.run(DELETE, json!({"objects": [b["id"]]}));
     assert!(env.snapshot().is_empty());
+}
+
+#[test]
+fn moved_faces_and_vertices_take_their_neighbors_along_and_nothing_else() {
+    let mut env = Env::new();
+    let a = env.run(CREATE, json!({"shape": "box", "height": 2}));
+    let object = id(&a["id"]);
+    let read = |env: &Env| {
+        let mesh = scene::mesh_of(&env.snapshot(), object, &Limits::DEFAULT);
+        mesh.unwrap().unwrap()
+    };
+    let before = read(&env);
+    let face = top(&mut env, &a["id"]);
+    env.run(
+        MOVE,
+        json!({"id": a["id"], "faces": [face], "translation": [0.5, 0, 1]}),
+    );
+    let lifted = read(&env);
+    let (corner, _) = lifted.vertices()[0];
+    env.run(
+        MOVE,
+        json!({"id": a["id"], "vertices": [corner.to_string()], "translation": [0, -1, 0]}),
+    );
+    let after = read(&env);
+    assert_eq!(before.faces(), after.faces());
+    let high = before
+        .vertices()
+        .iter()
+        .map(|(_, p)| p.z)
+        .fold(f64::MIN, f64::max);
+    for (index, (id, p)) in before.vertices().iter().enumerate() {
+        let up = if p.z == high { 1.0 } else { 0.0 };
+        let mut expected = Point3::new(p.x + 0.5 * up, p.y, p.z + up);
+        assert_eq!(lifted.vertices()[index], (*id, expected));
+        if *id == corner {
+            expected.y -= 1.0;
+        }
+        assert_eq!(after.vertices()[index], (*id, expected));
+    }
+    let unknown = json!({"id": a["id"], "vertices": [face], "translation": [1, 0, 0]});
+    assert_eq!(env.code(MOVE, unknown), "mb.model.vertex_not_found");
 }
 
 #[test]
