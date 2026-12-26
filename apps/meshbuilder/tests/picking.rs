@@ -41,7 +41,7 @@ impl Window {
             time: 1.0,
             localize: &localize,
             language: "en",
-            textures: &BTreeMap::new(),
+            images: &BTreeMap::new(),
             menu_intents: Vec::new(),
             native_menu: true,
         };

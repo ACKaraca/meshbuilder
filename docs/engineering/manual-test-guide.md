@@ -11,7 +11,9 @@ exists is listed in the [architecture overview](../architecture/overview.md#impl
   `rustup` on the first build.
 
 Settings, recent files and logs are in `%APPDATA%\meshbuilder` on Windows,
-`~/Library/Application Support/meshbuilder` on macOS and `~/.local/share/meshbuilder` on Linux.
+`~/Library/Application Support/meshbuilder` on macOS and `~/.local/share/meshbuilder` on Linux. When
+the application does not open, `logs/start.log` there says how far the start came; the one before is
+`logs/start-previous.log`. Attach both to the issue.
 
 ## Tour
 
@@ -36,7 +38,7 @@ moves the view, with Shift it turns it, and the wheel zooms; **Zoom Extents** sh
 | 14 | Press **Export** and save as `test.obj`, then as `test.stl` | The command line shows the written file |
 | 15 | Press **Import** and choose `test.obj` | The objects of the file appear with their faces and are selected |
 | 16 | Import a glTF, GLB or PLY file of your own | Its meshes appear upright and in place, without materials |
-| 17 | Save with Ctrl+S, close, open the `.meshb` file again | The scene is as it was |
+| 17 | Save with Ctrl+S, close, start the application again and open the `.meshb` file | It starts as the first time and the scene is as it was |
 
 Every button writes its command on the command line, where it can be typed as well, for example
 `meshbuilder.primitive.create sphere radius=2`. An import in millimeters is

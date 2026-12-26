@@ -68,6 +68,22 @@ jobs:
           ./meshbuilder-cli.exe run "$try/a.meshb" --write-root "$try" \
             --command meshbuilder.file.export_mesh --params '{"path":"'"$try"'/a.obj"}'
           grep -c '^f ' "$try/a.obj"
+          # The window, twice: the second start reads what the first one saved when it was closed.
+          export MESHBUILDER_DATA="$try/data"
+          for start in first second; do
+            ./meshbuilder.exe "$try/a.meshb" &
+            # The process replaces the log of the start before at once.
+            sleep 5
+            for _ in $(seq 60); do
+              grep -q 'window: shown' "$try/data/logs/start.log" && break
+              sleep 1
+            done
+            sleep 3
+            echo "$start start"; cat "$try/data/logs/start.log"
+            grep -q 'window: shown' "$try/data/logs/start.log"
+            taskkill //IM meshbuilder.exe
+            wait $!
+          done
       - name: Leave a draft on the releases page
         env:
           GH_TOKEN: ${{ github.token }}
