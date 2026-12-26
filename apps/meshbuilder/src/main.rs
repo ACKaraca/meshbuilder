@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arc_app::application::{AppConfig, Application};
-use arc_app::locale::Localizer;
 use arc_app::recent::RecentFiles;
 use arc_app::shell::UserFiles;
 use arc_app::shell::event_loop::{self, Startup};
@@ -91,15 +90,6 @@ fn data_dir() -> PathBuf {
     base.join("meshbuilder")
 }
 
-/// Writes a start-up problem that does not stop the application to standard error, once.
-fn report(error: &Error, localizer: &Localizer) {
-    let _ = writeln!(
-        std::io::stderr(),
-        "{}",
-        meshbuilder::describe(error, Some(localizer))
-    );
-}
-
 /// Runs the application; the error is the start-up failure as a line for standard error.
 fn start() -> Result<(), String> {
     let fail = |e: Error| meshbuilder::describe(&e, None);
@@ -139,11 +129,10 @@ fn start() -> Result<(), String> {
         recent,
     };
     let mut app = Application::new(product, config);
+    let mut problems = Vec::new();
     for file in std::env::args_os().skip(1).map(PathBuf::from) {
-        // A file that cannot be opened is reported and the application still starts.
-        if let Err(e) = app.open(&file) {
-            report(&e, &localizer);
-        }
+        // The application starts without a file that cannot be opened; the window says why.
+        problems.extend(app.open(&file).err());
     }
     if app.tabs().is_empty() {
         app.new_document_in(localizer.active().language.as_str())
@@ -163,6 +152,7 @@ fn start() -> Result<(), String> {
             recent: recent_path,
         }),
         os_locales,
+        problems,
         log_dir: Some(dir.join("logs")),
         instance: None,
         automation_dir: None,

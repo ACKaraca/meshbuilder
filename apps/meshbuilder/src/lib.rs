@@ -229,6 +229,7 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
             },
         ],
         command_tabs: Vec::new(),
+        offer_contextual_tabs: false,
         quick_access: Vec::new(),
         icons: Vec::new(),
         status: Vec::new(),
@@ -239,6 +240,8 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
         initial_view: Some(InitialView {
             toward_camera: [1.0, -1.4, 0.9],
         }),
+        start_title: Some(TITLE.message_id.into()),
+        start_items: Vec::new(),
         seed,
     })
 }
