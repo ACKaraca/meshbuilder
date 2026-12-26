@@ -1,0 +1,267 @@
+//! Which vertex, edge or face is under the pointer.
+//!
+//! A face is the first one the ray through the pointer meets. A vertex or an edge is the nearest
+//! one on the screen within [`APERTURE`] pixels that no face hides. Every object of the scene
+//! hides what is behind it.
+
+use arc_base::math::{Point3, Vector3};
+use arc_base::{Limits, ObjectId, Result};
+use arc_doc::Snapshot;
+use arc_geom::view::{Projection, ViewFrame};
+use arc_mesh::{MeshBvh, Ray, TriMesh};
+use meshbuilder_model::scene::{self, OBJECT};
+use meshbuilder_model::{ComponentId, PolyMesh};
+
+/// How far from the pointer a vertex or an edge is still picked, in pixels.
+pub const APERTURE: f64 = 8.0;
+
+/// The part of the distance to a point by which a face may lie in front of it without hiding it:
+/// the faces around a vertex pass through it.
+const TOUCH: f64 = 1.0e-6;
+
+/// What a click in the viewport picks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// Whole objects.
+    #[default]
+    Object,
+    /// Vertices.
+    Vertex,
+    /// Edges.
+    Edge,
+    /// Faces.
+    Face,
+}
+
+/// A part of a mesh, by the identifiers that stay the same through edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Component {
+    /// A vertex.
+    Vertex(ComponentId),
+    /// The edge between two vertices, the smaller identifier first.
+    Edge([ComponentId; 2]),
+    /// A face.
+    Face(ComponentId),
+}
+
+/// The pointer in a view.
+#[derive(Debug, Clone, Copy)]
+pub struct Pointer {
+    /// The camera.
+    pub camera: ViewFrame,
+    /// The point under the pointer on the plane through the camera target that faces the eye.
+    pub at: Point3,
+    /// The pixels that span one unit on that plane.
+    pub pixels_per_unit: f64,
+}
+
+impl Pointer {
+    /// The distance of `p` from the eye along the view direction.
+    fn depth(&self, p: &Point3) -> f64 {
+        -self.camera.world_to_view_point(p).z
+    }
+
+    /// Where `p` shows, in pixels from the middle of the view; `None` for a point the camera
+    /// does not see because it is too near or behind.
+    fn on_screen(&self, p: &Point3) -> Option<[f64; 2]> {
+        let view = self.camera.world_to_view_point(p);
+        let depth = -view.z;
+        if depth < self.camera.near() {
+            return None;
+        }
+        let scale = match self.camera.projection() {
+            Projection::Perspective { .. } => {
+                self.pixels_per_unit * self.depth(&self.camera.target()) / depth
+            }
+            Projection::Orthographic { .. } => self.pixels_per_unit,
+        };
+        Some([view.x * scale, view.y * scale])
+    }
+
+    /// The line of sight through `p` and the distance of `p` on it.
+    fn sight(&self, p: &Point3) -> Result<(Ray, f64)> {
+        let (origin, direction): (Point3, Vector3) = match self.camera.projection() {
+            Projection::Perspective { .. } => (self.camera.eye(), p - self.camera.eye()),
+            Projection::Orthographic { .. } => {
+                let forward = self.camera.forward();
+                let origin = p + forward * (self.camera.near() - self.depth(p));
+                (origin, forward)
+            }
+        };
+        Ok((Ray::new(origin, direction)?, (p - origin).norm()))
+    }
+}
+
+/// A mesh of the scene where it stands.
+struct Placed {
+    object: ObjectId,
+    mesh: PolyMesh,
+    points: Vec<Point3>,
+    triangles: TriMesh,
+}
+
+impl Placed {
+    /// The face that triangle `index` of the mesh is a part of.
+    fn face_of(&self, index: u32) -> Option<ComponentId> {
+        let mut end = 0;
+        self.mesh.faces().iter().find_map(|(id, corners)| {
+            end += self.mesh.triangulate_face(corners).len();
+            ((index as usize) < end).then_some(*id)
+        })
+    }
+}
+
+/// The meshes of the scene.
+// shortcut: every click reads and places the whole scene, keep it per revision when picking in
+// large scenes takes longer than a frame.
+fn placed(snapshot: &Snapshot) -> Result<Vec<Placed>> {
+    let limits = Limits::DEFAULT;
+    let mut out = Vec::new();
+    for (_, object) in snapshot.iter_type(OBJECT)? {
+        let Some(mesh) = scene::mesh_of(snapshot, object.id, &limits)? else {
+            continue;
+        };
+        let matrix = scene::world_matrix(snapshot, object.id)?;
+        let triangles = mesh.to_triangles(&matrix, &limits)?;
+        if triangles.triangle_count() > 0 {
+            out.push(Placed {
+                object: object.id,
+                points: mesh
+                    .vertices()
+                    .iter()
+                    .map(|(_, p)| matrix.point(p))
+                    .collect(),
+                mesh,
+                triangles,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The nearest place to the origin of the screen segment `a`-`b`: its distance and its part of
+/// the way from `a` to `b`.
+fn nearest(a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let length = dx * dx + dy * dy;
+    let part = if length > 0.0 {
+        (-(a[0] * dx + a[1] * dy) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    ((a[0] + dx * part).hypot(a[1] + dy * part), part)
+}
+
+/// The components of `placed` near the pointer: the distance on the screen, the place in the
+/// scene and the component.
+fn near(pointer: &Pointer, placed: &Placed, mode: Mode) -> Vec<(f64, Point3, Component)> {
+    let Some(cursor) = pointer.on_screen(&pointer.at) else {
+        return Vec::new();
+    };
+    let shown: Vec<Option<[f64; 2]>> = placed
+        .points
+        .iter()
+        .map(|p| {
+            let [x, y] = pointer.on_screen(p)?;
+            Some([x - cursor[0], y - cursor[1]])
+        })
+        .collect();
+    let at = |v: u32| shown.get(v as usize).copied().flatten();
+    let vertex = |v: u32| {
+        let (id, _) = placed.mesh.vertices().get(v as usize)?;
+        Some((*id, *placed.points.get(v as usize)?))
+    };
+    let edge = |[a, b]: [u32; 2]| {
+        // shortcut: an edge that passes the eye is not picked, cut it at the near plane when
+        // work inside large models needs it.
+        let (distance, part) = nearest(at(a)?, at(b)?);
+        let ((a, from), (b, to)) = (vertex(a)?, vertex(b)?);
+        // The middle of an edge on the screen is nearer to its near end in the scene.
+        let along = match pointer.camera.projection() {
+            Projection::Perspective { .. } => {
+                let (first, second) = (pointer.depth(&from), pointer.depth(&to));
+                part * first / (second + part * (first - second))
+            }
+            Projection::Orthographic { .. } => part,
+        };
+        let id = Component::Edge([a.min(b), a.max(b)]);
+        Some((distance, from + (to - from) * along, id))
+    };
+    let mut out: Vec<_> = match mode {
+        Mode::Vertex => (0..)
+            .zip(placed.mesh.vertices())
+            .filter_map(|(v, _)| {
+                let ([x, y], (id, point)) = (at(v)?, vertex(v)?);
+                Some((x.hypot(y), point, Component::Vertex(id)))
+            })
+            .collect(),
+        Mode::Edge => placed
+            .mesh
+            .edges()
+            .all
+            .into_iter()
+            .filter_map(edge)
+            .collect(),
+        Mode::Object | Mode::Face => Vec::new(),
+    };
+    out.retain(|(distance, _, _)| *distance <= APERTURE);
+    out
+}
+
+/// The component under `pointer` and the object it belongs to; only of the object `only` when
+/// one is given. [`Mode::Object`] picks nothing.
+///
+/// # Errors
+/// The errors of the model and of `arc-mesh` for an object that cannot be read or placed.
+pub fn pick(
+    snapshot: &Snapshot,
+    pointer: &Pointer,
+    mode: Mode,
+    only: Option<ObjectId>,
+) -> Result<Option<(ObjectId, Component)>> {
+    if mode == Mode::Object {
+        return Ok(None);
+    }
+    let scene = placed(snapshot)?;
+    let trees = scene
+        .iter()
+        .map(|p| Ok((p, MeshBvh::build(&p.triangles, &Limits::DEFAULT)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let first = |ray: &Ray| -> Result<Option<(f64, &Placed, u32)>> {
+        let mut best: Option<(f64, &Placed, u32)> = None;
+        for (placed, tree) in &trees {
+            if let Some(hit) = tree.first_hit(ray)?
+                && best.is_none_or(|(distance, _, _)| hit.distance < distance)
+            {
+                best = Some((hit.distance, placed, hit.triangle));
+            }
+        }
+        Ok(best)
+    };
+    let wanted = |object: ObjectId| only.is_none_or(|o| o == object);
+    if mode == Mode::Face {
+        let (ray, _) = pointer.sight(&pointer.at)?;
+        return Ok(first(&ray)?
+            .filter(|(_, placed, _)| wanted(placed.object))
+            .and_then(|(_, placed, triangle)| {
+                Some((placed.object, Component::Face(placed.face_of(triangle)?)))
+            }));
+    }
+    let mut found: Vec<_> = scene
+        .iter()
+        .filter(|p| wanted(p.object))
+        .flat_map(|p| {
+            near(pointer, p, mode)
+                .into_iter()
+                .map(|(distance, point, component)| (distance, point, (p.object, component)))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, point, component) in found {
+        let (ray, distance) = pointer.sight(&point)?;
+        if first(&ray)?.is_none_or(|(hit, _, _)| hit >= distance * (1.0 - TOUCH)) {
+            return Ok(Some(component));
+        }
+    }
+    Ok(None)
+}

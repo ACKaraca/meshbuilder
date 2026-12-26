@@ -23,17 +23,12 @@ Present:
 crates/meshbuilder-model/     scene objects, polygon mesh, component identity, primitives, face operations (headless)
 crates/meshbuilder-io/        OBJ and STL export with a loss report (headless)
 crates/meshbuilder-commands/  the commands and the type set (headless)
+crates/meshbuilder-ui/        component modes, picking, the command line of the window; editors and manipulators follow (egui)
 apps/meshbuilder/             desktop application (wiring over the arc-app shell, extraction for the viewport)
 apps/meshbuilder-cli/         headless CLI: the shared subcommands and the automation protocol server
 locales/en-US/, locales/tr-TR/  message catalogs, one per crate that has messages
 docs/                         product, architecture, roadmap, ADRs
 xtask/                        layers, catalogs, ci
-```
-
-Planned, not created yet:
-
-```
-crates/meshbuilder-ui/        tools, editors, manipulators (egui)
 ```
 
 The foundation is `arc-core`, pinned by revision in the workspace `Cargo.toml` (declared once in

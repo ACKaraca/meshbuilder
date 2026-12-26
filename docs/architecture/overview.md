@@ -57,7 +57,7 @@ graph TD
   document. It refers to a mesh (`meshbuilder.mesh`), which several objects can share. Deleting the
   last object of a mesh deletes the mesh.
 - **Mesh.** A mesh is a box, plane, cylinder or sphere with its parameters, or an edited polygon
-  mesh. Vertices and faces carry 128-bit identifiers. Those of a primitive derive from the mesh and
+  mesh. Vertices and faces carry 64-bit identifiers. Those of a primitive derive from the mesh and
   the place of the component, so another size keeps them; the first edit of a primitive drops the
   parameters and keeps the identifiers. An operation derives the identifiers of new components from
   the operation and the components they come from, and leaves those it does not touch alone.
@@ -68,10 +68,17 @@ graph TD
   report counts them.
 - **Applications.** `meshbuilder-cli` runs the shared subcommands of the suite. `meshbuilder` shows
   the scene shaded with its edges, the scene list, the property grid and the command line.
+- **Picking.** The options strip and the keys `1` to `4` choose what a click in the viewport picks:
+  objects, vertices, edges or faces. A click replaces what is picked, Shift adds to it, and Ctrl
+  (Command on macOS) toggles. Only components that no face hides are picked, and all of them belong
+  to one object. They are kept by identifier, an edge by those of its two vertices, so what an edit
+  leaves in place stays picked. Extrude and inset act on the picked faces when they name neither an
+  object nor faces, and refuse to run in a component mode without one. Escape drops the picked
+  components first and the selected object second.
 
 Edited geometry is one value of the mesh object. The chunked assets of
-[ADR-0006](../adr/0006-dense-geometry-as-chunked-assets.md), modifiers, import and picking of
-vertices, edges and faces are not implemented.
+[ADR-0006](../adr/0006-dense-geometry-as-chunked-assets.md), modifiers, import, region
+selection of components and commands on vertices and edges are not implemented.
 
 ## Use of `arc-core`
 

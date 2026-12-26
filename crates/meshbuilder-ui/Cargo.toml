@@ -1,0 +1,25 @@
+[package]
+name = "meshbuilder-ui"
+description = "The viewport interaction of the MeshBuilder window: component modes, picking of vertices, edges and faces, and the command line that acts on them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+arc-app = { workspace = true, features = ["window"] }
+arc-base = { workspace = true }
+arc-command = { workspace = true }
+arc-doc = { workspace = true }
+arc-geom = { workspace = true }
+arc-mesh = { workspace = true }
+arc-ui = { workspace = true }
+meshbuilder-commands = { path = "../meshbuilder-commands" }
+meshbuilder-io = { path = "../meshbuilder-io" }
+meshbuilder-model = { path = "../meshbuilder-model" }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
