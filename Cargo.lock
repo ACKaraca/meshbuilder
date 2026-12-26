@@ -1541,6 +1541,7 @@ dependencies = [
  "meshbuilder-commands",
  "meshbuilder-io",
  "meshbuilder-model",
+ "meshbuilder-ui",
  "serde_json",
 ]
 
@@ -1593,6 +1594,23 @@ dependencies = [
  "arc-doc",
  "arc-geom",
  "arc-mesh",
+]
+
+[[package]]
+name = "meshbuilder-ui"
+version = "0.1.0"
+dependencies = [
+ "arc-app",
+ "arc-base",
+ "arc-command",
+ "arc-doc",
+ "arc-geom",
+ "arc-mesh",
+ "arc-ui",
+ "meshbuilder-commands",
+ "meshbuilder-io",
+ "meshbuilder-model",
+ "serde_json",
 ]
 
 [[package]]

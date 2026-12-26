@@ -19,6 +19,7 @@ arc-ui = { workspace = true }
 meshbuilder-commands = { path = "../../crates/meshbuilder-commands" }
 meshbuilder-io = { path = "../../crates/meshbuilder-io" }
 meshbuilder-model = { path = "../../crates/meshbuilder-model" }
+meshbuilder-ui = { path = "../../crates/meshbuilder-ui" }
 
 [dev-dependencies]
 serde_json = { workspace = true }

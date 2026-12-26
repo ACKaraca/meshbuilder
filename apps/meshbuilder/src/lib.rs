@@ -17,9 +17,11 @@ use arc_command::Clock;
 use arc_doc::package::LockOwner;
 use arc_gpu::extract::Extractor as Extract;
 use arc_ui::{Axis, Binding, Dock, DockLayout, Menu, MenuItem};
+use meshbuilder_commands::mesh::{EXTRUDE, INSET};
 use meshbuilder_commands::object::{CREATE, DELETE, SET_FIELD};
 use meshbuilder_io::EXPORT_MESH;
 use meshbuilder_model::scene::OBJECT;
+use meshbuilder_ui::interaction::MeshInteraction;
 
 pub mod extract;
 
@@ -66,6 +68,12 @@ const TOOL_CYLINDER: Message = Message {
 };
 const TOOL_SPHERE: Message = Message {
     message_id: "mb-app-tool-sphere",
+};
+const TOOL_EXTRUDE: Message = Message {
+    message_id: "mb-app-tool-extrude",
+};
+const TOOL_INSET: Message = Message {
+    message_id: "mb-app-tool-inset",
 };
 const TOOL_DELETE: Message = Message {
     message_id: "mb-app-tool-delete",
@@ -136,6 +144,8 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
         factory: Arc::new(|| -> Extract { shell::extractor(extract::extract) }),
     })?;
     builder.extraction_dependents(extract::dependents);
+    let commands = meshbuilder_commands::registry()?;
+    builder.interaction(move || Box::new(MeshInteraction::new(commands.clone())));
     let filter = |label: &Message, extension: &str| PathFilter {
         message_id: label.message_id.into(),
         extensions: vec![extension.into()],
@@ -220,6 +230,9 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
             button(&TOOL_CYLINDER, format!("{CREATE} cylinder")),
             button(&TOOL_SPHERE, format!("{CREATE} sphere")),
             ToolItem::Separator,
+            button(&TOOL_EXTRUDE, EXTRUDE),
+            button(&TOOL_INSET, INSET),
+            ToolItem::Separator,
             button(&TOOL_DELETE, DELETE),
             button(&TOOL_UNDO, app::EDIT_UNDO),
             button(&TOOL_REDO, app::EDIT_REDO),
@@ -269,6 +282,7 @@ pub fn localizer(requested: &[String]) -> Result<arc_app::locale::Localizer> {
                 include_str!("../../../locales/en-US/meshbuilder-commands.ftl"),
                 include_str!("../../../locales/en-US/meshbuilder-io.ftl"),
                 include_str!("../../../locales/en-US/meshbuilder-model.ftl"),
+                include_str!("../../../locales/en-US/meshbuilder-ui.ftl"),
             ),
         ),
         (
@@ -278,6 +292,7 @@ pub fn localizer(requested: &[String]) -> Result<arc_app::locale::Localizer> {
                 include_str!("../../../locales/tr-TR/meshbuilder-commands.ftl"),
                 include_str!("../../../locales/tr-TR/meshbuilder-io.ftl"),
                 include_str!("../../../locales/tr-TR/meshbuilder-model.ftl"),
+                include_str!("../../../locales/tr-TR/meshbuilder-ui.ftl"),
             ),
         ),
     ] {
