@@ -1,4 +1,5 @@
-//! The format mapping of MeshBuilder: scene objects to OBJ and STL files.
+//! The format mapping of MeshBuilder: scene objects to OBJ and STL files, and
+//! OBJ, STL, PLY and glTF files to scene objects ([`import`]).
 //!
 //! [`export_mesh`] places the mesh of every wanted object in document coordinates, turns its
 //! faces into triangles and hands them to the writers of `arc-io-mesh`. What the format cannot
@@ -19,6 +20,10 @@ use meshbuilder_model::scene::{self, MeshData, SceneObject};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod import;
+
+pub use import::IMPORT_MESH;
+
 /// The identifier of the export command.
 pub const EXPORT_MESH: &str = "meshbuilder.file.export_mesh";
 
@@ -38,9 +43,33 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "mb-io-nothing-to-export",
     };
+    /// Neither the parameter nor the extension of the path names a format that can be read.
+    pub const IMPORT_FORMAT_UNKNOWN: ErrorCode = ErrorCode {
+        code: "mb.io.import_format_unknown",
+        category: Category::Unsupported,
+        message_id: "mb-io-import-format-unknown",
+    };
+    /// The file has no faces.
+    pub const NOTHING_TO_IMPORT: ErrorCode = ErrorCode {
+        code: "mb.io.nothing_to_import",
+        category: Category::InvalidInput,
+        message_id: "mb-io-nothing-to-import",
+    };
+    /// The unit of the file is not a length.
+    pub const UNIT_INVALID: ErrorCode = ErrorCode {
+        code: "mb.io.unit_invalid",
+        category: Category::InvalidInput,
+        message_id: "mb-io-unit-invalid",
+    };
 
     /// Every code of this crate.
-    pub const ALL: &[ErrorCode] = &[FORMAT_UNKNOWN, NOTHING_TO_EXPORT];
+    pub const ALL: &[ErrorCode] = &[
+        FORMAT_UNKNOWN,
+        NOTHING_TO_EXPORT,
+        IMPORT_FORMAT_UNKNOWN,
+        NOTHING_TO_IMPORT,
+        UNIT_INVALID,
+    ];
 }
 
 const TRIANGULATED: Reason = Reason {
@@ -295,11 +324,13 @@ const DESCRIPTION: Message = Message {
     message_id: "mb-io-export-mesh-description",
 };
 
-/// Registers [`EXPORT_MESH`]: permission classes `read` and `file_write`, not undoable.
+/// Registers [`IMPORT_MESH`] and [`EXPORT_MESH`], which has the permission classes `read` and
+/// `file_write` and is not undoable.
 ///
 /// # Errors
 /// `cmd.duplicate` when the identifier is already registered.
 pub fn register(registry: &mut Registry) -> Result<()> {
+    import::register(registry)?;
     registry.register(
         CommandSpec::new(
             EXPORT_MESH,

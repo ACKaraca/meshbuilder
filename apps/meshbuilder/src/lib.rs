@@ -19,7 +19,7 @@ use arc_gpu::extract::Extractor as Extract;
 use arc_ui::{Axis, Binding, Dock, DockLayout, Menu, MenuItem};
 use meshbuilder_commands::mesh::{EXTRUDE, INSET, LOOP, MERGE, SUBDIVIDE};
 use meshbuilder_commands::object::{CREATE, DELETE, DUPLICATE, SET_FIELD};
-use meshbuilder_io::EXPORT_MESH;
+use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::scene::OBJECT;
 use meshbuilder_ui::interaction::MeshInteraction;
 
@@ -102,6 +102,18 @@ const TOOL_ZOOM_EXTENTS: Message = Message {
 const MENU_MODEL: Message = Message {
     message_id: "mb-app-menu-model",
 };
+const IMPORT_TITLE: Message = Message {
+    message_id: "mb-app-import-title",
+};
+const IMPORT_FILTER: Message = Message {
+    message_id: "mb-app-import-filter",
+};
+const TOOL_IMPORT: Message = Message {
+    message_id: "mb-app-tool-import",
+};
+const TOOL_EXPORT: Message = Message {
+    message_id: "mb-app-tool-export",
+};
 const EXPORT_TITLE: Message = Message {
     message_id: "mb-app-export-title",
 };
@@ -174,6 +186,19 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
             default_name: Some("{document}.obj".into()),
         },
     );
+    let extensions = ["obj", "stl", "ply", "glb", "gltf"];
+    builder.path_dialog(
+        IMPORT_MESH,
+        PathDialog {
+            mode: PathMode::Open,
+            title: IMPORT_TITLE.message_id.into(),
+            filters: vec![PathFilter {
+                message_id: IMPORT_FILTER.message_id.into(),
+                extensions: extensions.map(String::from).to_vec(),
+            }],
+            default_name: None,
+        },
+    );
     builder.build(clock, owner)
 }
 
@@ -222,6 +247,7 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
             item(DUPLICATE),
             item(DELETE),
             MenuItem::Separator,
+            item(IMPORT_MESH),
             item(EXPORT_MESH),
         ],
     });
@@ -259,6 +285,9 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
             button(&TOOL_DELETE, DELETE),
             button(&TOOL_UNDO, app::EDIT_UNDO),
             button(&TOOL_REDO, app::EDIT_REDO),
+            ToolItem::Separator,
+            button(&TOOL_IMPORT, IMPORT_MESH),
+            button(&TOOL_EXPORT, EXPORT_MESH),
             ToolItem::Separator,
             ToolItem::ZoomExtents {
                 label: TOOL_ZOOM_EXTENTS.message_id.into(),

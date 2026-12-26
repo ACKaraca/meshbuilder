@@ -26,3 +26,7 @@ mb-app-tool-subdivide = Böl
 mb-app-tool-loop = Döngü Kes
 mb-app-tool-merge = Birleştir
 mb-app-tool-duplicate = Kopyala
+mb-app-import-title = Mesh içe aktar
+mb-app-import-filter = Mesh dosyaları
+mb-app-tool-import = İçe Aktar
+mb-app-tool-export = Dışa Aktar

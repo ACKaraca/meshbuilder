@@ -21,7 +21,7 @@ Present:
 
 ```
 crates/meshbuilder-model/     scene objects, polygon mesh, component identity, primitives, face operations (headless)
-crates/meshbuilder-io/        OBJ and STL export with a loss report (headless)
+crates/meshbuilder-io/        OBJ, STL, PLY and glTF import, OBJ and STL export, both with a loss report (headless)
 crates/meshbuilder-commands/  the commands and the type set (headless)
 crates/meshbuilder-ui/        component modes, picking, move handles, the command line of the window; editors follow (egui)
 apps/meshbuilder/             desktop application (wiring over the arc-app shell, extraction for the viewport)

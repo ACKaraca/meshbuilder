@@ -25,3 +25,7 @@ mb-app-tool-subdivide = Subdivide
 mb-app-tool-loop = Loop Cut
 mb-app-tool-merge = Merge
 mb-app-tool-duplicate = Duplicate
+mb-app-import-title = Import mesh
+mb-app-import-filter = Mesh files
+mb-app-tool-import = Import
+mb-app-tool-export = Export

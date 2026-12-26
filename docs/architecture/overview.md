@@ -63,9 +63,15 @@ graph TD
   the operation and the components they come from, and leaves those it does not touch alone.
 - **Commands.** `meshbuilder.primitive.create`; `meshbuilder.object.instance`, `duplicate`,
   `move`, `transform`, `parent`, `set_field` and `delete`; `meshbuilder.mesh.extrude_faces`,
-  `inset_faces`, `subdivide`, `insert_loop`, `merge`, `move`, `delete` and the query `faces`; `meshbuilder.file.export_mesh`. A number without a unit is in meters or radians.
+  `inset_faces`, `subdivide`, `insert_loop`, `merge`, `move`, `delete` and the query `faces`;
+  `meshbuilder.file.import_mesh` and `export_mesh`. A number without a unit is in meters or radians.
 - **Export.** OBJ and STL hold triangles; faces with more corners are triangulated, and the loss
   report counts them.
+- **Import.** OBJ, STL, PLY and glTF files become one object for each mesh of the file, placed as in
+  the file. Corners at the same place are welded, and two triangles in one plane that form a convex
+  four-sided face are joined, unless `join_triangles` is off. `unit` is the length of one unit of the
+  file in meters and `up` its vertical axis, which is Y for glTF and Z otherwise. Materials, normals
+  and texture coordinates are not read; the loss report counts what was left out.
 - **Applications.** `meshbuilder-cli` runs the shared subcommands of the suite. `meshbuilder` shows
   the scene shaded with its edges, the scene list, the property grid and the command line.
 - **Picking.** The options strip and the keys `1` to `4` choose what a click in the viewport picks:
@@ -74,18 +80,20 @@ graph TD
   to one object. They are kept by identifier, an edge by those of its two vertices, so what an edit
   leaves in place stays picked. A mesh command that names neither an object nor components acts on the
   picked ones, and refuses to run in a component mode without them; Delete then deletes
-  components, not the object. A rectangle dragged to the right picks the components inside it,
-  one dragged to the left also those it touches. Escape drops the picked
-  components first and the selected object second.
+  components, not the object. A rectangle dragged to the right picks the components inside it, one
+  dragged to the left also those it touches. Escape drops the picked components first and the
+  selected object second.
 - **Moving.** Handles stand in the middle of the picked components or, in object mode, of the
-  selected objects: an arrow along each
-  axis of the scene and a dot that moves in the plane of the view. A drag shows the edges at the
-  moving vertices and the distance; its release runs one `meshbuilder.mesh.move` or
-  `meshbuilder.object.move`, and Escape drops
-  it. The command typed without components moves the picked ones.
+  selected objects: an arrow along each axis of the scene and a dot that moves in the plane of the
+  view. A drag shows the edges at the moving vertices and the distance; its release runs one
+  `meshbuilder.mesh.move` or `meshbuilder.object.move`, and Escape drops it. The command typed
+  without components moves the picked ones.
+- **Files in the window.** An import or export may use the folder of the file that was typed or
+  chosen in the dialog, and no other. A relative path starts at the folder of the document.
 
 Edited geometry is one value of the mesh object. The chunked assets of
-[ADR-0006](../adr/0006-dense-geometry-as-chunked-assets.md), modifiers, import, snapping of a drag and handles that rotate or scale are not implemented.
+[ADR-0006](../adr/0006-dense-geometry-as-chunked-assets.md), modifiers, snapping of a
+drag and handles that rotate or scale are not implemented.
 
 ## Use of `arc-core`
 
