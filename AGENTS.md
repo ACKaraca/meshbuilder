@@ -48,7 +48,7 @@ The toolchain is pinned in `rust-toolchain.toml`; the gate also needs `cargo-nex
 - `cargo xtask ci` runs all gates, including `cargo deny check` and `cargo audit`. CI runs it when
   started by hand, once per batch of changes.
 - The `release` workflow, started by hand on `main`, leaves a draft release with the Windows
-  applications. Before it, run the `cargo about` line at the top of `THIRD_PARTY_NOTICES.md`.
+  applications, or with `draft` off only keeps the zip with the run. Before it, run the `cargo about` line at the top of `THIRD_PARTY_NOTICES.md`.
 - `cargo run -p meshbuilder -- [file.meshb]` starts the application.
 - `cargo run -p meshbuilder-cli -- run <file.meshb> --create --save --allow-edit --write-root <dir>
   --command meshbuilder.primitive.create --params '{"shape":"box"}'` runs one command on a new
