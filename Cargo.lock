@@ -1542,6 +1542,7 @@ dependencies = [
  "meshbuilder-io",
  "meshbuilder-model",
  "meshbuilder-ui",
+ "rfd",
  "serde_json",
 ]
 

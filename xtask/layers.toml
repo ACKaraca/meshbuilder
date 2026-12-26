@@ -29,6 +29,7 @@ third_party = [
   "arc-mesh",
   "arc-ui",
   "image",
+  "rfd",
   "schemars",
   "serde",
   "serde_json",
