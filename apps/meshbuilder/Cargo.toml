@@ -21,6 +21,9 @@ meshbuilder-io = { path = "../../crates/meshbuilder-io" }
 meshbuilder-model = { path = "../../crates/meshbuilder-model" }
 meshbuilder-ui = { path = "../../crates/meshbuilder-ui" }
 
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.18.0", default-features = false }
+
 [dev-dependencies]
 serde_json = { workspace = true }
 

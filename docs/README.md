@@ -14,6 +14,7 @@ Every document in this repository, one line each.
 | [architecture/evaluation.md](architecture/evaluation.md) | Dependency-graph evaluation, dirty propagation, parallel scheduling, caching, time, determinism |
 | [architecture/scene-and-usd.md](architecture/scene-and-usd.md) | Native scene model versus OpenUSD, MaterialX and OpenPBR interchange, Arc Scene contract |
 | [architecture/interoperability.md](architecture/interoperability.md) | Formats by direction and fidelity, mapping, validation, loss reports |
+| [engineering/manual-test-guide.md](engineering/manual-test-guide.md) | Trying the application by hand: a tour with expected results, the CLI, known limits |
 | [roadmap.md](roadmap.md) | Milestones on suite phases with scope and exit criteria |
 | [adr/README.md](adr/README.md) | Product decision records and template |
 | [glossary.md](glossary.md) | MeshBuilder vocabulary |
