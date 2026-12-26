@@ -8,32 +8,53 @@ Renders through RenderBuilder over the Arc Scene contract.
 
 ## Status and where to start
 
-Design phase: no code and no builds exist. Read in this order: [docs/README.md](docs/README.md),
+The first version of the scene, the polygon mesh and its commands exists, with a headless CLI and a
+windowed application over it, on one pinned `arc-core`; [what exists](docs/architecture/overview.md#implemented-so-far)
+lists it. Everything else is a specification. Read in this order: [docs/README.md](docs/README.md),
 [vision](docs/product/vision.md), [capability index](docs/product/capabilities/README.md),
 [architecture overview](docs/architecture/overview.md), [evaluation](docs/architecture/evaluation.md),
 [domain model](docs/architecture/domain-model.md), [roadmap](docs/roadmap.md).
 
-## Repository layout (target)
+## Repository layout
+
+Present:
 
 ```
-crates/meshbuilder-model/     domain objects, component identity, geometry operations, evaluation nodes (headless)
-crates/meshbuilder-commands/  user-level commands and prompt machines (headless)
-crates/meshbuilder-io/        format mapping, USD stage hosting, Arc Scene export (headless)
-crates/meshbuilder-ui/        tools, editors, manipulators (egui)
-apps/meshbuilder/             desktop application (wiring only)
-apps/meshbuilder-cli/         headless CLI and automation protocol server
+crates/meshbuilder-model/     scene objects, polygon mesh, component identity, primitives, face operations (headless)
+crates/meshbuilder-io/        OBJ and STL export with a loss report (headless)
+crates/meshbuilder-commands/  the commands and the type set (headless)
+apps/meshbuilder/             desktop application (wiring over the arc-app shell, extraction for the viewport)
+apps/meshbuilder-cli/         headless CLI: the shared subcommands and the automation protocol server
+locales/en-US/, locales/tr-TR/  message catalogs, one per crate that has messages
 docs/                         product, architecture, roadmap, ADRs
-xtask/                        workspace tasks
+xtask/                        layers, catalogs, ci
 ```
+
+Planned, not created yet:
+
+```
+crates/meshbuilder-ui/        tools, editors, manipulators (egui)
+```
+
+The foundation is `arc-core`, pinned by revision in the workspace `Cargo.toml` (declared once in
+`[workspace.dependencies]`, never as a path). Toolchain, lint table and `deny.toml` follow
+`arc-core`; the layer table is `xtask/layers.toml`.
 
 ## Commands
 
-No build exists yet. Once code lands, these apply:
+The toolchain is pinned in `rust-toolchain.toml`; the gate also needs `cargo-nextest`,
+`cargo-deny` and `cargo-audit`.
 
-- `cargo fmt --check`
-- `cargo clippy --workspace --all-targets -- -D warnings`
-- `cargo nextest run --workspace`
-- `cargo xtask layers`
+- `cargo fmt --all --check`
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+- `cargo nextest run --workspace --all-features` (`cargo test --workspace --doc` for documentation tests)
+- `cargo xtask layers` and `cargo xtask catalogs` (single gates of `ci`)
+- `cargo xtask ci` runs all gates, including `cargo deny check` and `cargo audit`. CI runs it when
+  started by hand, once per batch of changes.
+- `cargo run -p meshbuilder -- [file.meshb]` starts the application.
+- `cargo run -p meshbuilder-cli -- run <file.meshb> --create --save --allow-edit --write-root <dir>
+  --command meshbuilder.primitive.create --params '{"shape":"box"}'` runs one command on a new
+  document; `commands` lists every command.
 
 ## Suite rules
 

@@ -3,7 +3,7 @@
 Polygon and subdivision modeling, sculpting, texturing, rigging, animation, motion capture and effects
 in one native application of the Arc suite.
 
-> **Status: design phase.** No builds are available yet. This repository contains the product definition, architecture and roadmap that implementation follows.
+> **Status: early development.** No builds are published yet. A first scene with shapes, face extrusion and inset, saving and OBJ and STL export runs from source ([what exists](docs/architecture/overview.md#implemented-so-far)); the rest of this repository is the product definition, architecture and roadmap that implementation follows.
 
 ## What it is
 

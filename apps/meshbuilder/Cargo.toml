@@ -1,0 +1,27 @@
+[package]
+name = "meshbuilder"
+description = "The MeshBuilder desktop application: the MeshBuilder document types in the Arc windowed shell (wiring only)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+arc-app = { workspace = true, features = ["window"] }
+arc-base = { workspace = true }
+arc-command = { workspace = true }
+arc-doc = { workspace = true }
+arc-gpu = { workspace = true }
+arc-mesh = { workspace = true }
+arc-ui = { workspace = true }
+meshbuilder-commands = { path = "../../crates/meshbuilder-commands" }
+meshbuilder-io = { path = "../../crates/meshbuilder-io" }
+meshbuilder-model = { path = "../../crates/meshbuilder-model" }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

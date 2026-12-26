@@ -1,0 +1,23 @@
+[package]
+name = "meshbuilder-io"
+description = "The format mapping of MeshBuilder: scene objects to mesh files with a loss report."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+arc-base = { workspace = true }
+arc-command = { workspace = true }
+arc-doc = { workspace = true }
+arc-io-common = { workspace = true }
+arc-io-mesh = { workspace = true }
+meshbuilder-model = { path = "../meshbuilder-model" }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
