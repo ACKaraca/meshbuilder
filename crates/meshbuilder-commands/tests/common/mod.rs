@@ -41,7 +41,12 @@ impl Env {
         std::fs::create_dir_all(&dir).unwrap();
         let mut session = Session::new(
             Surface::Automation,
-            [Permission::Edit, Permission::Read, Permission::FileWrite],
+            [
+                Permission::Edit,
+                Permission::Read,
+                Permission::FileRead,
+                Permission::FileWrite,
+            ],
         );
         session.roots = Roots::new([&dir], [&dir]).unwrap();
         Self {

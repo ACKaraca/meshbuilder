@@ -7,14 +7,19 @@
 //! move it: the drag shows the edges where they will be, and its release runs one move command.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, absolute};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use arc_app::commands::{SELECT_CLEAR, SELECT_SET};
 use arc_app::shell::{Interaction, InteractionContext, InteractionOutput, KeyInput, KeyReply};
 use arc_base::math::{Point3, Vector3};
 use arc_base::{Error, Limits, ObjectId, Result};
+use arc_command::error::codes::PATH_IO;
 use arc_command::line::parse_line;
-use arc_command::{CommandLine, Invocation, LineStep, Outcome, Registry, Submitted, Target};
-use arc_doc::Snapshot;
+use arc_command::{
+    CommandLine, Invocation, Invoker, LineStep, Outcome, Registry, Roots, Submitted, Target,
+};
+use arc_doc::{Document, Snapshot};
 use arc_geom::view::{Projection, ViewFrame};
 use arc_ui::egui::PointerButton;
 use arc_ui::hooks::OverlayColor;
@@ -24,7 +29,7 @@ use arc_ui::{
 };
 use meshbuilder_commands::mesh::{DELETE_COMPONENTS, EXTRUDE, INSET, LOOP, MERGE, MOVE, SUBDIVIDE};
 use meshbuilder_commands::object::{DELETE, MOVE_OBJECTS};
-use meshbuilder_io::EXPORT_MESH;
+use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::{ComponentId, scene};
 use serde_json::{Map, Value};
 
@@ -155,6 +160,8 @@ pub struct MeshInteraction {
     handles: Vec<ProductOverlay>,
     /// The command line held text in the last frame, and in this one so far: digits belong to it.
     typing: [bool; 2],
+    /// The files read and written, shown above the command line.
+    files: Vec<String>,
 }
 
 impl MeshInteraction {
@@ -173,6 +180,7 @@ impl MeshInteraction {
             height: None,
             handles: Vec::new(),
             typing: [false; 2],
+            files: Vec::new(),
         }
     }
 
@@ -478,14 +486,14 @@ impl MeshInteraction {
             }
             LineAction::ClearInput => return Ok(()),
         };
-        // The shell asks for the file of an export.
+        // The shell asks for the file of an import or export.
         if let LineStep::Start { command, preset } = &step
-            && *command == EXPORT_MESH
+            && [EXPORT_MESH, IMPORT_MESH].contains(command)
             && !preset.contains_key("path")
         {
             self.line.cancel();
             cx.ask(Intent {
-                command: EXPORT_MESH.into(),
+                command: (*command).to_owned(),
                 params: preset.clone(),
             });
             return Ok(());
@@ -502,7 +510,13 @@ impl MeshInteraction {
         };
         let mode = self.mode;
         let picked = self.picked.as_ref().zip(self.shown.as_ref());
+        let (registry, files) = (&self.registry, &mut self.files);
         let submitted = self.line.drive(&target, step, &mut |invocation| {
+            if [EXPORT_MESH, IMPORT_MESH].contains(&invocation.command.as_str()) {
+                let (path, outcome) = run_on_file(cx, registry, document, invocation)?;
+                files.push(path);
+                return Ok(outcome);
+            }
             cx.ask(on_picked(mode, picked, invocation)?);
             Ok(Outcome {
                 command: String::new(),
@@ -519,6 +533,36 @@ impl MeshInteraction {
             _ => Ok(()),
         }
     }
+}
+
+/// Runs an import or export in the folder of its file and returns the file with the outcome. The
+/// person who typed the path or chose it in a dialog means that folder, and the session of the
+/// window has none. A relative path starts at the folder of the document.
+fn run_on_file(
+    cx: &InteractionContext<'_>,
+    registry: &Registry,
+    document: &Document,
+    mut invocation: Invocation,
+) -> Result<(String, Outcome)> {
+    let typed = invocation.params.get("path").and_then(Value::as_str);
+    let base = cx.document_path().and_then(Path::parent);
+    let path = base.unwrap_or(Path::new("")).join(typed.unwrap_or("."));
+    let path = absolute(path).map_err(|e| Error::new(PATH_IO).with_source(e))?;
+    let folder = path.parent().unwrap_or(&path);
+    let mut session = cx.session().clone();
+    session.roots = Roots::new([folder], [folder])?;
+    let shown = path.display().to_string();
+    if let Value::Object(params) = &mut invocation.params {
+        params.insert("path".into(), shown.as_str().into());
+    }
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    invocation.seed = since.map_or(0, |t| u64::from(t.subsec_nanos()) ^ (t.as_secs() << 30));
+    let outcome = Invoker::new(registry).invoke(document, &session, invocation)?;
+    if let Some(objects) = &outcome.selection {
+        let objects: Vec<String> = objects.iter().map(ToString::to_string).collect();
+        cx.ask(Intent::new(SELECT_SET).with("objects", objects));
+    }
+    Ok((shown, outcome))
 }
 
 fn start(intent: &Intent) -> LineStep<'_> {
@@ -885,6 +929,7 @@ impl Interaction for MeshInteraction {
                 .cloned()
                 .collect(),
             inline_arguments: true,
+            history: self.files.clone(),
             ..InteractionOutput::default()
         }
     }

@@ -15,7 +15,7 @@ use arc_doc::package::LockOwner;
 use arc_ui::egui::{self, accesskit};
 use meshbuilder_commands::mesh::{EXTRUDE, FACES};
 use meshbuilder_commands::object::CREATE;
-use meshbuilder_io::EXPORT_MESH;
+use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use serde_json::json;
 
 struct Window {
@@ -221,6 +221,17 @@ fn a_picked_face_is_extruded_alone() {
     window.answer(EXPORT_MESH);
     let dialog = |r: &Request| matches!(r, Request::PathDialog { .. });
     assert!(window.requests.iter().any(dialog));
+    // With one it is written where the person says, and comes back as one more object.
+    let file = dir.join("box.obj");
+    window.answer(&format!("{EXPORT_MESH} path={}", file.display()));
+    assert!(file.is_file());
+    window.answer(&format!("{IMPORT_MESH} path={}", file.display()));
+    let snapshot = {
+        let tab = window.app.active().unwrap();
+        window.app.tab(tab).unwrap().document().snapshot()
+    };
+    let objects = snapshot.iter_type(meshbuilder_model::scene::OBJECT);
+    assert_eq!(objects.unwrap().count(), 2);
     drop(window);
     let _ = std::fs::remove_dir_all(&dir);
 }

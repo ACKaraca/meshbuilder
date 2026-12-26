@@ -44,6 +44,15 @@ impl Matrix {
         }
     }
 
+    /// The map that takes the unit axes to `axes` and the origin to `offset`.
+    #[must_use]
+    pub fn new(axes: [Vector3; 3], offset: Vector3) -> Self {
+        Self {
+            linear: Matrix3::from_columns(&axes),
+            offset,
+        }
+    }
+
     /// The image of a point.
     #[must_use]
     pub fn point(&self, p: &Point3) -> Point3 {

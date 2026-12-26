@@ -5,8 +5,8 @@
 
 mod common;
 
-use arc_base::Limits;
 use arc_base::math::Point3;
+use arc_base::{Limits, ObjectId};
 use arc_command::UndoBehavior;
 use arc_doc::compare;
 use common::{Env, id};
@@ -16,7 +16,7 @@ use meshbuilder_commands::mesh::{
 use meshbuilder_commands::object::{
     CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, PARENT, SET_FIELD, TRANSFORM,
 };
-use meshbuilder_io::EXPORT_MESH;
+use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::scene::{self, MESH, OBJECT, SceneObject};
 use serde_json::{Value, json};
 
@@ -47,7 +47,10 @@ fn undo_and_redo_restore_every_command_exactly() {
     let mesh = scene::mesh_of(&env.snapshot(), id(&a["id"]), &Limits::DEFAULT);
     let mesh = mesh.unwrap().unwrap();
     let edge = mesh.edges().all[0].map(|v| mesh.vertices()[v as usize].0.to_string());
+    let file = env.dir.join("scene.obj");
+    env.run(EXPORT_MESH, json!({"path": file}));
     let cases = [
+        (IMPORT_MESH, json!({"path": file})),
         (CREATE, json!({"shape": "cylinder"})),
         (INSTANCE, json!({"id": a["id"], "offset": [2, 0, 0]})),
         (
@@ -423,4 +426,149 @@ fn exported_files_hold_the_placed_triangles() {
     }
     // Nothing is left beside the files.
     assert_eq!(std::fs::read_dir(&env.dir).unwrap().count(), 2);
+}
+
+/// The size of the mesh of `object`, its volume and its box.
+fn measured(env: &Env, object: ObjectId) -> ((usize, usize, usize), f64, [Point3; 2]) {
+    let mesh = scene::mesh_of(&env.snapshot(), object, &Limits::DEFAULT);
+    let mesh = mesh.unwrap().unwrap();
+    let matrix = scene::world_matrix(&env.snapshot(), object).unwrap();
+    let triangles = mesh.to_triangles(&matrix, &Limits::DEFAULT).unwrap();
+    let bounds = arc_mesh::measure::bounds(&triangles);
+    let volume = arc_mesh::measure::volume(&triangles, &Limits::STRICT).unwrap();
+    let edges = mesh.edges();
+    assert_eq!((edges.border, edges.non_manifold), (0, 0));
+    let size = (mesh.vertices().len(), edges.all.len(), mesh.faces().len());
+    (size, volume, [bounds.min(), bounds.max()])
+}
+
+#[test]
+fn exported_files_come_back_with_the_faces_they_had() {
+    let mut env = Env::new();
+    let a = env.run(
+        CREATE,
+        json!({"shape": "box", "position": [10, 0, 0], "height": 3}),
+    );
+    let face = top(&mut env, &a["id"]);
+    env.run(
+        INSET,
+        json!({"id": a["id"], "faces": [face], "distance": 0.2}),
+    );
+    env.run(
+        EXTRUDE,
+        json!({"id": a["id"], "faces": [face], "distance": -0.5}),
+    );
+    let original = measured(&env, id(&a["id"]));
+    for (name, unit) in [("a.obj", 1.0_f64), ("a.stl", 1.0), ("a.obj", 0.001)] {
+        let path = env.dir.join(name);
+        env.run(EXPORT_MESH, json!({"path": path, "objects": [a["id"]]}));
+        let read = env.run(IMPORT_MESH, json!({"path": path, "unit": unit}));
+        let objects = read["objects"].as_array().unwrap();
+        assert_eq!(objects.len(), 1, "{name}");
+        let (size, volume, [low, _]) = measured(&env, id(&objects[0]));
+        assert_eq!(size, original.0, "{name}");
+        // STL holds seven digits.
+        let expected = original.1 * unit.powi(3);
+        assert!(
+            (volume - expected).abs() < 1e-5 * expected,
+            "{name}: {volume}"
+        );
+        assert!(
+            (low - original.2[0] * unit).norm() < 1e-5 * unit,
+            "{name}: {low}"
+        );
+        let kept = env.run(IMPORT_MESH, json!({"path": path, "join_triangles": false}));
+        assert_eq!(kept["faces"].as_u64(), Some(2 * original.0.2 as u64));
+    }
+    let empty = env.dir.join("empty.obj");
+    std::fs::write(&empty, "v 0 0 0").unwrap();
+    assert_eq!(
+        env.code(IMPORT_MESH, json!({"path": empty})),
+        "mb.io.nothing_to_import"
+    );
+    let other = env.dir.join("a.step");
+    assert_eq!(
+        env.code(IMPORT_MESH, json!({"path": other})),
+        "mb.io.import_format_unknown"
+    );
+    let zero = json!({"path": empty, "unit": 0});
+    assert_eq!(env.code(IMPORT_MESH, zero), "mb.io.unit_invalid");
+    let outside = json!({"path": "/etc/passwd", "format": "obj"});
+    assert!(env.invoke(IMPORT_MESH, outside).is_err());
+}
+
+#[test]
+fn a_gltf_scene_is_placed_by_its_nodes_and_stands_upright() {
+    use arc_io_mesh::{Encoding, MeshGroup, MeshPart, MeshScene, Node, Transform, WriteOptions};
+    let mut env = Env::new();
+    let a = env.run(
+        CREATE,
+        json!({"shape": "box", "width": 1, "depth": 2, "height": 3}),
+    );
+    let object = id(&a["id"]);
+    let mesh = scene::mesh_of(&env.snapshot(), object, &Limits::DEFAULT);
+    let identity = scene::world_matrix(&env.snapshot(), object).unwrap();
+    let mesh = mesh
+        .unwrap()
+        .unwrap()
+        .to_triangles(&identity, &Limits::DEFAULT);
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let node = |name: &str, transform, mesh, children| Node {
+        name: name.into(),
+        transform,
+        mesh,
+        children,
+        ..Node::default()
+    };
+    // The parent turns by 90 degrees about Y and moves; the child mirrors X and moves.
+    let parent = Transform::Trs {
+        translation: [0.0, 10.0, 0.0],
+        rotation: [0.0, half, 0.0, half],
+        scale: [1.0; 3],
+    };
+    let mut child = [0.0; 16];
+    (child[0], child[5], child[10], child[15]) = (-1.0, 1.0, 1.0, 1.0);
+    child[12] = 5.0;
+    let file = MeshScene {
+        meshes: vec![MeshPart {
+            name: String::new(),
+            mesh: mesh.unwrap(),
+            material: None,
+            preserved: arc_io_mesh::Preserved::default(),
+        }],
+        mesh_groups: vec![MeshGroup {
+            primitives: vec![0],
+            ..MeshGroup::default()
+        }],
+        nodes: vec![
+            node("Frame", parent, None, vec![1]),
+            node("Part", Transform::Matrix(child), Some(0), vec![]),
+        ],
+        roots: vec![0],
+        ..MeshScene::default()
+    };
+    let mut options = WriteOptions::with_encoding(Encoding::BinaryLittleEndian);
+    let written = arc_io_mesh::gltf::write(&file, &mut options).unwrap();
+    let path = env.dir.join("scene.glb");
+    std::fs::write(&path, written.bytes).unwrap();
+    let read = env.run(IMPORT_MESH, json!({"path": path}));
+    let part = id(&read["objects"][0]);
+    let name = SceneObject::of(&env.snapshot(), part).unwrap().name;
+    assert_eq!(name, "Part");
+    let (size, volume, [low, high]) = measured(&env, part);
+    assert_eq!(size, (8, 12, 6));
+    // Mirrored, and the faces still look out.
+    assert!((volume - 6.0).abs() < 1e-5, "{volume}");
+    // In the file: 5 along the X axis of the parent, which points to -Z, and 10 up along Y.
+    // There Z points to the viewer, which is -Y here.
+    let middle = Point3::from((low.coords + high.coords) / 2.0);
+    assert!(
+        (middle - Point3::new(0.0, 5.0, 10.0)).norm() < 1e-5,
+        "{middle}"
+    );
+    let size = high - low;
+    assert!(
+        (size - arc_base::math::Vector3::new(3.0, 1.0, 2.0)).norm() < 1e-5,
+        "{size}"
+    );
 }
