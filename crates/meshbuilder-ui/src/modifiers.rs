@@ -144,18 +144,7 @@ fn heading(
         let end = egui::Layout::right_to_left(egui::Align::Center);
         ui.with_layout(end, |ui| {
             let icon = |ui: &mut Ui, name: &str, message: &Message, enabled: bool| {
-                let text = text(message.message_id);
-                let size = egui::Vec2::splat(ui.spacing().interact_size.y * 0.7);
-                let color = ui.visuals().text_color();
-                let image = cx.icons.and_then(|i| i.image(name, size, color));
-                let button = match image {
-                    Some(image) => egui::Button::image(image),
-                    None => egui::Button::new(text.clone()),
-                };
-                let response = ui.add_enabled(enabled, button.frame(false));
-                response
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &text));
-                response.on_hover_text(&text).clicked()
+                icon_button(ui, cx, name, message.message_id, enabled)
             };
             if icon(ui, "trash", &TAKE_AWAY, true) {
                 out = Some((REMOVE, json!({"index": index})));
@@ -173,6 +162,28 @@ fn heading(
         });
     });
     out
+}
+
+/// A button that shows the icon `name` and is called by the message `message`, which also stands
+/// for the icon when there is none.
+pub(crate) fn icon_button(
+    ui: &mut Ui,
+    cx: &PanelContext<'_>,
+    name: &str,
+    message: &str,
+    enabled: bool,
+) -> bool {
+    let text = resolve(cx.localize, message, &[]);
+    let size = egui::Vec2::splat(ui.spacing().interact_size.y * 0.7);
+    let color = ui.visuals().text_color();
+    let image = cx.icons.and_then(|i| i.image(name, size, color));
+    let button = match image {
+        Some(image) => egui::Button::image(image),
+        None => egui::Button::new(text.clone()),
+    };
+    let response = ui.add_enabled(enabled, button.frame(false));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &text));
+    response.on_hover_text(&text).clicked()
 }
 
 /// The scene objects a setting of `id` can name.

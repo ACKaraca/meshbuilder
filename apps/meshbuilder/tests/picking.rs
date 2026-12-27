@@ -361,3 +361,30 @@ fn a_rectangle_picks_components_and_a_selected_object_is_dragged() {
     drop(window);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_material_made_in_the_panel_is_assigned_to_the_picked_face() {
+    let (mut window, dir) = window("material");
+    let middle = window.place("\u{2068}\u{2069} viewport");
+    window.frame(vec![egui::Event::PointerMoved(middle)]);
+    window.frame(vec![egui::Event::Text("4".into())]);
+    window.tool("Display", "Zoom Extents");
+    window.click(middle);
+    window.press("Materials");
+    window.press("New material");
+    window.press("Assign");
+    let tab = window.app.active().unwrap();
+    let snapshot = window.app.tab(tab).unwrap().document().snapshot();
+    let all = meshbuilder_model::material::materials(&snapshot).unwrap();
+    assert_eq!(all.len(), 1);
+    let id = *all.keys().next().unwrap();
+    let mesh = window.mesh();
+    let given = mesh.attributes().faces.values();
+    assert_eq!(given.filter(|f| f.material == Some(id)).count(), 1);
+    // The face is still picked.
+    window.tool("Mesh", "Extrude");
+    window.answer("0.5");
+    assert_eq!(window.faces(), 10);
+    drop(window);
+    let _ = std::fs::remove_dir_all(&dir);
+}

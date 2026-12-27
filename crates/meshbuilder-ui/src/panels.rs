@@ -316,6 +316,17 @@ impl PropertiesPanel {
     }
 }
 
+/// Tells whether a text field has the keyboard and gives it back when the controller asks. The
+/// panel in front of the property group does this.
+pub(crate) fn keyboard(live: &Live, ui: &Ui) {
+    live.set_text_focus(ui.ctx().text_edit_focused());
+    if live.take_release()
+        && let Some(field) = ui.memory(|m| m.focused())
+    {
+        ui.memory_mut(|m| m.surrender_focus(field));
+    }
+}
+
 /// The settings of a shape that was not edited yet.
 fn shape(
     ui: &mut Ui,
@@ -343,18 +354,13 @@ fn shape(
 
 impl Panel for PropertiesPanel {
     fn show(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
-        self.live.set_text_focus(ui.ctx().text_edit_focused());
+        keyboard(&self.live, ui);
         let (Some(view), Some(tab)) = (cx.view.as_deref(), cx.tab) else {
             return;
         };
         let Ok(tab) = cx.app.tab(tab) else {
             return;
         };
-        if self.live.take_release()
-            && let Some(field) = ui.memory(|m| m.focused())
-        {
-            ui.memory_mut(|m| m.surrender_focus(field));
-        }
         let selected = view.selection().last().copied();
         let snapshot = tab.document().snapshot();
         ScrollArea::vertical()

@@ -5,6 +5,7 @@ mb-app-title = MeshBuilder
 mb-app-file-meshb = MeshBuilder document
 mb-app-panel-viewport = Viewport
 mb-app-panel-properties = Properties
+mb-app-panel-materials = Materials
 mb-app-panel-outliner = Scene
 mb-app-panel-command-line = Command line
 mb-app-tool-zoom-extents = Zoom Extents

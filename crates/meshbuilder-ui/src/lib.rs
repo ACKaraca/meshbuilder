@@ -11,6 +11,7 @@ pub mod form;
 pub mod gizmo;
 pub mod interaction;
 pub mod live;
+pub mod materials;
 mod modifiers;
 pub mod panels;
 pub mod pick;

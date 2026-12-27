@@ -6,6 +6,7 @@ mb-app-title = MeshBuilder
 mb-app-file-meshb = MeshBuilder belgesi
 mb-app-panel-viewport = Görünüm
 mb-app-panel-properties = Özellikler
+mb-app-panel-materials = Malzemeler
 mb-app-panel-outliner = Sahne
 mb-app-panel-command-line = Komut satırı
 mb-app-tool-zoom-extents = Tümünü Göster

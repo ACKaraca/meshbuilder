@@ -19,6 +19,7 @@ use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::scene::OBJECT;
 use meshbuilder_ui::interaction::{MeshInteraction, Names};
 use meshbuilder_ui::live::Live;
+use meshbuilder_ui::materials::MaterialsPanel;
 use meshbuilder_ui::panels::{OutlinerPanel, PropertiesPanel};
 
 pub mod chrome;
@@ -29,6 +30,8 @@ pub use meshbuilder_ui::shade;
 pub const VIEWPORT: &str = "meshbuilder.viewport";
 /// The property grid.
 pub const PROPERTIES: &str = "meshbuilder.properties";
+/// The materials of the document.
+pub const MATERIALS: &str = "meshbuilder.materials";
 /// The list of the scene.
 pub const OUTLINER: &str = "meshbuilder.outliner";
 /// The command line.
@@ -50,6 +53,9 @@ const PANEL_VIEWPORT: Message = Message {
 };
 const PANEL_PROPERTIES: Message = Message {
     message_id: "mb-app-panel-properties",
+};
+const PANEL_MATERIALS: Message = Message {
+    message_id: "mb-app-panel-materials",
 };
 const PANEL_OUTLINER: Message = Message {
     message_id: "mb-app-panel-outliner",
@@ -89,7 +95,7 @@ fn entry(
 }
 
 /// The product of the application: the types and commands of `meshbuilder-commands`, the shell
-/// commands and settings, the `meshb` package, four panels and the extractor of scene objects.
+/// commands and settings, the `meshb` package, five panels and the extractor of scene objects.
 ///
 /// # Errors
 /// The registries' errors; none occur for this set.
@@ -113,6 +119,10 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
     let shown = live.clone();
     builder.panel(entry(PROPERTIES, &PANEL_PROPERTIES, move || {
         shell::panel(PropertiesPanel::new(shown.clone()))
+    }))?;
+    let shown = live.clone();
+    builder.panel(entry(MATERIALS, &PANEL_MATERIALS, move || {
+        shell::panel(MaterialsPanel::new(shown.clone()))
     }))?;
     builder.panel(entry(OUTLINER, &PANEL_OUTLINER, || {
         shell::panel(OutlinerPanel::default())
@@ -194,7 +204,11 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
         first: Box::new(first),
         second: Box::new(second),
     };
-    let right = split(Axis::Vertical, 0.3, tabs(OUTLINER), tabs(PROPERTIES));
+    let settings = Dock::Tabs {
+        tabs: vec![PROPERTIES.to_owned(), MATERIALS.to_owned()],
+        active: 0,
+    };
+    let right = split(Axis::Vertical, 0.3, tabs(OUTLINER), settings);
     let top = split(Axis::Horizontal, 0.75, tabs(VIEWPORT), right);
     let root = split(Axis::Vertical, 0.86, top, tabs(COMMAND_LINE));
     let binding = |keys: &str, command: &str| Binding {
