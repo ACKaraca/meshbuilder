@@ -253,3 +253,4 @@ mb-set-keep = Keep
 mb-set-point = Point
 mb-set-snap = Snap distance
 mb-set-twist = Twist
+mb-set-merge-distance = Largest gap

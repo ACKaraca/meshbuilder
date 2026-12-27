@@ -31,7 +31,7 @@ pub struct Mirror {
     /// same.
     pub cut: bool,
     /// How near the plane vertices join the two halves.
-    pub distance: Length,
+    pub merge_distance: Length,
     /// The object whose origin and axes give the planes; the object itself when none.
     pub object: Option<ObjectRef>,
 }
@@ -43,7 +43,7 @@ impl Default for Mirror {
             y: false,
             z: false,
             cut: true,
-            distance: Length(0.001),
+            merge_distance: Length(0.001),
             object: None,
         }
     }
@@ -51,7 +51,7 @@ impl Default for Mirror {
 
 impl Modify for Mirror {
     fn check(&self) -> Result<()> {
-        within("distance", self.distance.0, 0.0, MAX_SIZE)
+        within("merge_distance", self.merge_distance.0, 0.0, MAX_SIZE)
     }
 
     fn refers(&self) -> Refers {
@@ -80,7 +80,7 @@ impl Modify for Mirror {
                 continue;
             }
             let plane = Plane::new(origin, way, u, v)?;
-            let near = self.distance.0.max(Tolerance::DEFAULT.linear);
+            let near = self.merge_distance.0.max(Tolerance::DEFAULT.linear);
             if self.cut {
                 out = cut(&out, &plane, near, operation + step, limits)?;
             }
@@ -250,7 +250,7 @@ pub struct Array {
     /// Whether vertices where two pieces touch become one.
     pub merge: bool,
     /// How close such vertices are.
-    pub distance: Length,
+    pub merge_distance: Length,
 }
 
 impl Default for Array {
@@ -260,7 +260,7 @@ impl Default for Array {
             relative: [1.0, 0.0, 0.0],
             offset: [Length(0.0); 3],
             merge: false,
-            distance: Length(0.001),
+            merge_distance: Length(0.001),
         }
     }
 }
@@ -268,7 +268,7 @@ impl Default for Array {
 impl Modify for Array {
     fn check(&self) -> Result<()> {
         within("count", self.count.into(), 1.0, 10_000.0)?;
-        within("distance", self.distance.0, 0.0, MAX_SIZE)
+        within("merge_distance", self.merge_distance.0, 0.0, MAX_SIZE)
     }
 
     fn run(
@@ -285,7 +285,7 @@ impl Modify for Array {
             return Err(Error::new(codes::DISTANCE_INVALID));
         }
         let place = |n: u32| Matrix::translation(step * f64::from(n));
-        let weld = self.merge.then_some(self.distance.0);
+        let weld = self.merge.then_some(self.merge_distance.0);
         repeat(mesh, self.count, place, weld, operation, limits)
     }
 }
@@ -306,7 +306,7 @@ pub struct RadialArray {
     /// Whether vertices where two pieces touch become one.
     pub merge: bool,
     /// How close such vertices are.
-    pub distance: Length,
+    pub merge_distance: Length,
 }
 
 impl Default for RadialArray {
@@ -317,7 +317,7 @@ impl Default for RadialArray {
             axis: Axis::Z,
             radius: Length(1.5),
             merge: false,
-            distance: Length(0.001),
+            merge_distance: Length(0.001),
         }
     }
 }
@@ -328,7 +328,7 @@ impl Modify for RadialArray {
         within("count", self.count.into(), 1.0, 10_000.0)?;
         within("angle", self.angle.0, -turn, turn)?;
         within("radius", self.radius.0, -MAX_SIZE, MAX_SIZE)?;
-        within("distance", self.distance.0, 0.0, MAX_SIZE)
+        within("merge_distance", self.merge_distance.0, 0.0, MAX_SIZE)
     }
 
     fn run(
@@ -345,7 +345,7 @@ impl Modify for RadialArray {
             let angle = step * f64::from(n);
             Matrix::rotation(Point3::origin(), self.axis.unit(), angle)
         };
-        let weld = self.merge.then_some(self.distance.0);
+        let weld = self.merge.then_some(self.merge_distance.0);
         repeat(&mesh, self.count, place, weld, operation, limits)
     }
 }

@@ -254,3 +254,4 @@ mb-set-keep = Kalan taraf
 mb-set-point = Nokta
 mb-set-snap = Yakalama mesafesi
 mb-set-twist = Burulma
+mb-set-merge-distance = En çok aralık

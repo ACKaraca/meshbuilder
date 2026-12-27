@@ -136,6 +136,7 @@ pub fn setting_label(name: &str) -> Option<&'static str> {
         "cut" => Message { message_id: "mb-set-cut" },
         "object" => Message { message_id: "mb-set-object" },
         "relative" => Message { message_id: "mb-set-relative" },
+        "merge_distance" => Message { message_id: "mb-set-merge-distance" },
         "merge" => Message { message_id: "mb-set-merge" },
         "thickness" => Message { message_id: "mb-set-thickness" },
         "operation" => Message { message_id: "mb-set-operation" },

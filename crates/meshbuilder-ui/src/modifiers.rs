@@ -54,12 +54,13 @@ pub(crate) fn show(
     let localize = cx.localize;
     let text = |message: &str| resolve(localize, message, &[]);
     section_header(ui, &text(SECTION.message_id), None);
+    let mut actions = Vec::new();
     let mut run = |command: &str, params: Value| {
         let mut intent = Intent::new(command).with("id", id.to_string());
         for (name, value) in params.as_object().into_iter().flatten() {
             intent = intent.with(name, value.clone());
         }
-        cx.actions.push(Action::Line(LineAction::Invoke(intent)));
+        actions.push(Action::Line(LineAction::Invoke(intent)));
     };
     let drawn = scene::evaluated(snapshot, id, &arc_base::Limits::DEFAULT);
     let drawn = drawn.ok().flatten();
@@ -81,48 +82,9 @@ pub(crate) fn show(
             continue;
         };
         ui.push_id(("modifier", index), |ui| {
-            ui.horizontal(|ui| {
-                let mut on = modifier.enabled;
-                let toggle = ui.checkbox(&mut on, "").on_hover_text(text(ON.message_id));
-                if toggle.changed() {
-                    run(ENABLE, json!({"index": index, "enabled": on}));
-                }
-                ui.strong(text(kind.label))
-                    .on_hover_text(text(kind.description));
-                let end = egui::Layout::right_to_left(egui::Align::Center);
-                ui.with_layout(end, |ui| {
-                    let icon = |ui: &mut Ui, name: &str, message: &Message, enabled: bool| {
-                        let text = text(message.message_id);
-                        let size = egui::Vec2::splat(ui.spacing().interact_size.y * 0.7);
-                        let color = ui.visuals().text_color();
-                        let image = cx.icons.and_then(|i| i.image(name, size, color));
-                        let button = match image {
-                            Some(image) => egui::Button::image(image),
-                            None => egui::Button::new(text.clone()),
-                        };
-                        let response = ui.add_enabled(enabled, button.frame(false));
-                        response.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Button, enabled, &text)
-                        });
-                        response.on_hover_text(&text).clicked()
-                    };
-                    if icon(ui, "trash", &TAKE_AWAY, true) {
-                        run(REMOVE, json!({"index": index}));
-                    }
-                    if icon(ui, "check", &BAKE, true) {
-                        run(APPLY, json!({"index": index}));
-                    }
-                    if icon(ui, "chevron-down", &DOWN, index < last) {
-                        run(REORDER, json!({"index": index, "to": index + 1}));
-                    }
-                    if icon(ui, "chevron-up", &UP, index > 0) {
-                        run(
-                            REORDER,
-                            json!({"index": index, "to": index.saturating_sub(1)}),
-                        );
-                    }
-                });
-            });
+            if let Some((command, params)) = heading(ui, cx, kind, modifier.enabled, index, last) {
+                run(command, params);
+            }
             let settings = part("settings");
             let empty = Map::new();
             let settings = settings.as_object().unwrap_or(&empty);
@@ -155,6 +117,62 @@ pub(crate) fn show(
         });
     });
     ui.separator();
+    cx.actions.append(&mut actions);
+}
+
+/// The line above the settings of a modifier: its switch, its name and what can be done to it. The
+/// command that was asked for, with its parameters.
+fn heading(
+    ui: &mut Ui,
+    cx: &PanelContext<'_>,
+    kind: &Kind,
+    enabled: bool,
+    index: usize,
+    last: usize,
+) -> Option<(&'static str, Value)> {
+    let localize = cx.localize;
+    let text = |message: &str| resolve(localize, message, &[]);
+    let mut out = None;
+    ui.horizontal(|ui| {
+        let mut on = enabled;
+        let toggle = ui.checkbox(&mut on, "").on_hover_text(text(ON.message_id));
+        if toggle.changed() {
+            out = Some((ENABLE, json!({"index": index, "enabled": on})));
+        }
+        ui.strong(text(kind.label))
+            .on_hover_text(text(kind.description));
+        let end = egui::Layout::right_to_left(egui::Align::Center);
+        ui.with_layout(end, |ui| {
+            let icon = |ui: &mut Ui, name: &str, message: &Message, enabled: bool| {
+                let text = text(message.message_id);
+                let size = egui::Vec2::splat(ui.spacing().interact_size.y * 0.7);
+                let color = ui.visuals().text_color();
+                let image = cx.icons.and_then(|i| i.image(name, size, color));
+                let button = match image {
+                    Some(image) => egui::Button::image(image),
+                    None => egui::Button::new(text.clone()),
+                };
+                let response = ui.add_enabled(enabled, button.frame(false));
+                response
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &text));
+                response.on_hover_text(&text).clicked()
+            };
+            if icon(ui, "trash", &TAKE_AWAY, true) {
+                out = Some((REMOVE, json!({"index": index})));
+            }
+            if icon(ui, "check", &BAKE, true) {
+                out = Some((APPLY, json!({"index": index})));
+            }
+            if icon(ui, "chevron-down", &DOWN, index < last) {
+                out = Some((REORDER, json!({"index": index, "to": index + 1})));
+            }
+            if icon(ui, "chevron-up", &UP, index > 0) {
+                let to = index.saturating_sub(1);
+                out = Some((REORDER, json!({"index": index, "to": to})));
+            }
+        });
+    });
+    out
 }
 
 /// The scene objects a setting of `id` can name.

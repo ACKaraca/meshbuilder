@@ -170,7 +170,7 @@ impl MeshInteraction {
             tool: tool.clone(),
             object,
             mesh,
-            base: base,
+            base,
             picked,
             inverse: world.inverse()?,
             world,
