@@ -160,6 +160,7 @@ fn undo_and_redo_restore_every_command_exactly() {
             json!({"id": a["id"], "points": [[-0.5, 0, 0.5], [0.5, 0, 0.5]]}),
         ),
     ];
+    let cases: Vec<_> = cases.into_iter().chain(mesh_cases(&mut env)).collect();
     let undoable: Vec<String> = env
         .commands
         .iter()
@@ -879,4 +880,103 @@ fn a_gltf_file_reads_its_buffer_from_its_own_folder_only() {
             ),
         }
     }
+/// The mesh operations that need no more than a box, and two that need a damaged one.
+fn mesh_cases(env: &mut Env) -> Vec<(&'static str, Value)> {
+    let mut boxed = |x: i32| {
+        let made = env.run(CREATE, json!({"shape": "box", "position": [x, 0, 0]}));
+        let mesh = scene::mesh_of(&env.snapshot(), id(&made["id"]), &Limits::DEFAULT);
+        (made["id"].clone(), mesh.unwrap().unwrap())
+    };
+    let (a, mesh) = boxed(6);
+    let (turned, other) = boxed(9);
+    let (doubled, _) = boxed(12);
+    let name = |v: &u32| mesh.vertices()[*v as usize].0.to_string();
+    // The corners of one side face, and the face.
+    let side: Vec<String> = mesh.faces()[2].1.iter().map(name).collect();
+    let face = mesh.faces()[2].0.to_string();
+    let edge = [side[0].clone(), side[1].clone()];
+    let next = [side[1].clone(), side[2].clone()];
+    let mut five = side.clone();
+    five.push(name(&mesh.faces()[0].1[0]));
+    five.push(name(&mesh.faces()[0].1[1]));
+    env.run(
+        "meshbuilder.mesh.flip",
+        json!({"id": turned, "faces": [other.faces()[0].0.to_string()]}),
+    );
+    env.run("meshbuilder.mesh.triangulate", json!({"id": turned}));
+    env.run(
+        "meshbuilder.mesh.duplicate_faces",
+        json!({"id": doubled, "offset": [0, 0, 0]}),
+    );
+    env.run("meshbuilder.mesh.merge_near", json!({"id": doubled}));
+    let on = |command: &'static str, mut params: Value| {
+        if params.get("id").is_none() {
+            params["id"] = a.clone();
+        }
+        (command, params)
+    };
+    vec![
+        on("meshbuilder.mesh.dissolve", json!({"edges": [edge]})),
+        on("meshbuilder.mesh.collapse", json!({"edges": [edge]})),
+        on(
+            "meshbuilder.mesh.connect",
+            json!({"vertices": [side[0], side[2]]}),
+        ),
+        on("meshbuilder.mesh.split_edges", json!({"edges": [edge]})),
+        on("meshbuilder.mesh.poke", json!({"faces": [face]})),
+        on("meshbuilder.mesh.triangulate", json!({})),
+        on(
+            "meshbuilder.mesh.quadrangulate",
+            json!({"id": turned.clone()}),
+        ),
+        on(
+            "meshbuilder.mesh.merge_near",
+            json!({"vertices": edge, "distance": 100}),
+        ),
+        on("meshbuilder.mesh.separate", json!({"faces": [face]})),
+        on("meshbuilder.mesh.rip", json!({"edges": [edge, next]})),
+        on("meshbuilder.mesh.spin_edge", json!({"edges": [edge]})),
+        on("meshbuilder.mesh.extrude_edges", json!({"edges": [edge]})),
+        on("meshbuilder.mesh.relax", json!({})),
+        on(
+            "meshbuilder.mesh.flatten",
+            json!({"vertices": side, "plane": "z"}),
+        ),
+        on("meshbuilder.mesh.to_sphere", json!({"vertices": five})),
+        on("meshbuilder.mesh.shrink_fatten", json!({})),
+        on("meshbuilder.mesh.slide", json!({"edges": [edge]})),
+        on("meshbuilder.mesh.randomize", json!({"seed": 3})),
+        on("meshbuilder.mesh.align", json!({"vertices": side})),
+        on("meshbuilder.mesh.flip", json!({})),
+        on(
+            "meshbuilder.mesh.make_consistent",
+            json!({"id": turned.clone()}),
+        ),
+        on("meshbuilder.mesh.shade", json!({})),
+        on("meshbuilder.mesh.mark_edges", json!({"edges": [edge]})),
+        on("meshbuilder.mesh.mirror", json!({})),
+        on("meshbuilder.mesh.symmetrize", json!({})),
+        on("meshbuilder.mesh.duplicate_faces", json!({"faces": [face]})),
+        on("meshbuilder.mesh.solidify", json!({})),
+        on("meshbuilder.mesh.clean", json!({"id": doubled.clone()})),
+    ]
+}
+
+#[test]
+fn selecting_names_components_and_changes_nothing() {
+    let mut env = Env::new();
+    let a = env.run(CREATE, json!({"shape": "box"}));
+    let face = top(&mut env, &a["id"]);
+    let before = env.snapshot();
+    let edges = env.run(
+        "meshbuilder.mesh.select",
+        json!({"id": a["id"], "faces": [face], "kind": "boundary"}),
+    );
+    assert_eq!(edges["edges"].as_array().unwrap().len(), 4);
+    let others = env.run(
+        "meshbuilder.mesh.select",
+        json!({"id": a["id"], "faces": [face], "kind": "similar_normal", "angle": "100 deg"}),
+    );
+    assert_eq!(others["faces"].as_array().unwrap().len(), 5);
+    assert!(compare(&before, &env.snapshot()).is_empty());
 }

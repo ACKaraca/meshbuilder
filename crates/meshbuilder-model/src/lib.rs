@@ -27,6 +27,7 @@ pub mod modifier;
 pub mod operation;
 pub mod primitive;
 pub mod scene;
+pub mod select;
 pub mod tools;
 pub mod transform;
 

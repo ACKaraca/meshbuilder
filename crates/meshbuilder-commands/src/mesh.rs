@@ -10,13 +10,15 @@ use arc_command::{CommandSpec, Context, IdParam, Permission, Registry, UndoBehav
 use arc_doc::Snapshot;
 use meshbuilder_model::PolyMesh;
 use meshbuilder_model::mesh::newell;
-use meshbuilder_model::operation::{Changed, Selection};
+use meshbuilder_model::operation::{Angle, Changed, Selection};
 use meshbuilder_model::scene::{self, MeshData, SceneObject};
+use meshbuilder_model::select::{Select, select};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::codes;
 use crate::object::write_mesh;
+use crate::tool::Picked;
 use crate::{Message, targets};
 
 /// Extrudes faces.
@@ -161,6 +163,57 @@ fn list_faces(ctx: &mut Context<'_>, p: ListFaces) -> Result<Faces> {
     })
 }
 
+/// Picks components from the picked ones.
+pub const SELECT: &str = "meshbuilder.mesh.select";
+
+/// Parameters of [`SELECT`].
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelectComponents {
+    /// The scene object; the selected one by default.
+    #[serde(default)]
+    pub id: Option<IdParam>,
+    /// The picked vertex identifiers.
+    #[serde(default)]
+    #[schemars(length(max = 1_000_000))]
+    pub vertices: Vec<String>,
+    /// The picked edges, each as the identifiers of its two vertices.
+    #[serde(default)]
+    #[schemars(length(max = 1_000_000))]
+    pub edges: Vec<[String; 2]>,
+    /// The picked face identifiers.
+    #[serde(default)]
+    #[schemars(length(max = 1_000_000))]
+    pub faces: Vec<String>,
+    /// What to pick.
+    pub kind: Select,
+    /// For `similar_normal`: the greatest angle to the picked faces; 30 degrees by default.
+    #[serde(default)]
+    pub angle: Option<Angle>,
+}
+
+fn select_components(ctx: &mut Context<'_>, p: SelectComponents) -> Result<Picked> {
+    let object = target(ctx, p.id)?;
+    let mesh = scene::mesh_of(ctx.snapshot(), object, ctx.limits())?
+        .ok_or_else(|| Error::new(codes::NO_MESH))?;
+    let picked = Picked {
+        vertices: p.vertices,
+        edges: p.edges,
+        faces: p.faces,
+    }
+    .selection()?;
+    picked.check(&mesh)?;
+    let angle = p.angle.map_or(30.0_f64.to_radians(), |a| a.0);
+    Ok(Picked::from(&select(p.kind, &mesh, &picked, angle)))
+}
+
+const SELECT_LABEL: Message = Message {
+    message_id: "mb-cmd-mesh-select",
+};
+const SELECT_DESCRIPTION: Message = Message {
+    message_id: "mb-cmd-mesh-select-description",
+};
+
 const FACES_LABEL: Message = Message {
     message_id: "mb-cmd-mesh-faces",
 };
@@ -176,6 +229,16 @@ pub fn register(registry: &mut Registry) -> Result<()> {
     for tool in crate::tools::tools() {
         tool.register(registry)?;
     }
+    registry.register(
+        CommandSpec::new(
+            SELECT,
+            SELECT_LABEL.message_id,
+            SELECT_DESCRIPTION.message_id,
+            select_components,
+        )
+        .with_undo(UndoBehavior::NotUndoable)
+        .with_permissions([Permission::Read]),
+    )?;
     registry.register(
         CommandSpec::new(
             FACES,
