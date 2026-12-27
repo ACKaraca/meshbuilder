@@ -95,3 +95,7 @@ mb-app-tab-select = Select
 mb-app-tab-shape = Shape
 mb-app-tab-uv = UV
 mb-app-tab-sculpt = Sculpt
+mb-app-export-filter-ply = PLY file
+mb-app-export-filter-glb = GLB file
+mb-app-picture-title = Save picture
+mb-app-picture-filter = PNG picture

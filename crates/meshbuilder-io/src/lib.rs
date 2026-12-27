@@ -177,8 +177,12 @@ pub struct Exported {
 }
 
 /// Writes `bytes` to a new file beside `path` and puts it in the place of `path`, so a failed
-/// write leaves the old file as it was.
-fn replace(ctx: &mut Context<'_>, path: &Path, bytes: &[u8]) -> Result<()> {
+/// write leaves the old file as it was. The session needs the class `file_write` and `path` must lie
+/// in its write roots.
+///
+/// # Errors
+/// `cmd.permission_denied` and `cmd.path.*`.
+pub fn replace(ctx: &mut Context<'_>, path: &Path, bytes: &[u8]) -> Result<()> {
     let io = |e| Error::new(arc_command::error::codes::PATH_IO).with_source(e);
     let temporary = path.with_file_name(format!(".meshbuilder-{:016x}.tmp", ctx.random_u64()));
     let mut file = ctx.create_new(&temporary)?;

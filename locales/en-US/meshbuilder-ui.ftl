@@ -46,3 +46,5 @@ mb-ui-material-name = Material
 mb-ui-material-copy = Copy the material
 mb-ui-material-delete = Delete the material
 mb-ui-material-assign = Assign
+mb-ui-picture = Save picture
+mb-ui-picture-description = Draws what the camera of the scene sees, or else the view, into a PNG file.

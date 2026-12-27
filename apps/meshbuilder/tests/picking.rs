@@ -10,12 +10,14 @@ use arc_app::application::{AppConfig, Application};
 use arc_app::recent::RecentFiles;
 use arc_app::shell::{FrameInput, Request, Shell};
 use arc_base::{IdGenerator, Limits};
-use arc_command::{FixedClock, Invocation, Permission, Session, Surface};
+use arc_command::{FixedClock, Invocation, Permission, Roots, Session, Surface};
 use arc_doc::package::LockOwner;
+use arc_gpu::{Gpu, GpuSettings};
 use arc_ui::egui::{self, accesskit};
 use meshbuilder_commands::mesh::{EXTRUDE, FACES};
 use meshbuilder_commands::object::CREATE;
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
+use meshbuilder_ui::picture::PICTURE;
 use serde_json::json;
 
 struct Window {
@@ -385,6 +387,58 @@ fn a_material_made_in_the_panel_is_assigned_to_the_picked_face() {
     window.tool("Mesh", "Extrude");
     window.answer("0.5");
     assert_eq!(window.faces(), 10);
+    drop(window);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Needs a graphics adapter (on Linux `mesa-vulkan-drivers`) from the first picture on.
+#[test]
+fn a_picture_of_what_the_window_shows_is_saved() {
+    let (mut window, dir) = window("picture");
+    window.tool("Display", "Zoom Extents");
+    window.answer(PICTURE);
+    let dialog = |r: &Request| matches!(r, Request::PathDialog { .. });
+    assert!(window.requests.iter().any(dialog));
+    if Gpu::new(&GpuSettings::default()).is_err() {
+        return;
+    }
+    let drawn = |name: &str| {
+        let picture = image::open(dir.join(name)).unwrap().to_rgba8();
+        let (width, height) = picture.dimensions();
+        let middle = picture.get_pixel(width / 2, height / 2) != picture.get_pixel(0, 0);
+        (picture.dimensions(), middle)
+    };
+    let file = dir.join("seen.png");
+    // The view of a window without a device is 100 m high: the box is a few pixels of 480.
+    let line = format!("{PICTURE} path={} width=640 height=480", file.display());
+    window.answer(&line);
+    assert_eq!(drawn("seen.png"), ((640, 480), true));
+
+    // Without a window: a view that looks away from the box, and calls that write nothing.
+    let mut session = Session::new(
+        Surface::Automation,
+        [Permission::Read, Permission::FileWrite],
+    );
+    session.roots = Roots::new([&dir], [&dir]).unwrap();
+    let tab = window.app.active().unwrap();
+    let call = |name: &str, more: serde_json::Value| {
+        let mut params = json!({"path": dir.join(name), "width": 64, "height": 48});
+        let more = more.as_object().unwrap().clone();
+        params.as_object_mut().unwrap().extend(more);
+        let invocation = Invocation::new(PICTURE, params);
+        window.app.invoke(tab, &session, invocation).is_ok()
+    };
+    let away = json!({"eye": [5, 0, 0], "target": [9, 0, 0], "up": [0, 0, 1], "height": 2});
+    assert!(call("away.png", json!({"view": away})));
+    assert_eq!(drawn("away.png"), ((64, 48), false));
+    assert!(call("all.png", json!({})));
+    assert_eq!(drawn("all.png"), ((64, 48), true));
+    let mut both = away;
+    both["fov"] = json!(0.5);
+    assert!(!call("none.png", json!({"view": both})));
+    assert!(!call("none.png", json!({"width": 0})));
+    assert!(!call("../none.png", json!({})));
+    assert!(!dir.join("none.png").exists());
     drop(window);
     let _ = std::fs::remove_dir_all(&dir);
 }

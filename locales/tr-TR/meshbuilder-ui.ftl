@@ -45,3 +45,5 @@ mb-ui-material-name = Malzeme
 mb-ui-material-copy = Malzemeyi kopyala
 mb-ui-material-delete = Malzemeyi sil
 mb-ui-material-assign = Ata
+mb-ui-picture = Resim kaydet
+mb-ui-picture-description = Sahne kamerasının gördüğünü, kamera yoksa görünümü bir PNG dosyasına çizer.

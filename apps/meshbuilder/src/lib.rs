@@ -10,7 +10,7 @@ use arc_app::product::{
 };
 use arc_app::shell::{self, CommandLinePanel, InitialView, ShellConfig, ViewportPanel};
 use arc_base::{Error, Result};
-use arc_command::Clock;
+use arc_command::{Clock, Registry};
 use arc_doc::package::LockOwner;
 use arc_gpu::extract::Extractor as Extract;
 use arc_ui::{Axis, Binding, Dock, DockLayout, Menu, MenuItem};
@@ -21,6 +21,7 @@ use meshbuilder_ui::interaction::{MeshInteraction, Names};
 use meshbuilder_ui::live::Live;
 use meshbuilder_ui::materials::MaterialsPanel;
 use meshbuilder_ui::panels::{OutlinerPanel, PropertiesPanel};
+use meshbuilder_ui::picture::{self, PICTURE};
 
 pub mod chrome;
 pub mod extract;
@@ -82,6 +83,26 @@ const EXPORT_FILTER_STL: Message = Message {
     message_id: "mb-app-export-filter-stl",
 };
 
+const EXPORT_FILTER_PLY: Message = Message {
+    message_id: "mb-app-export-filter-ply",
+};
+const EXPORT_FILTER_GLB: Message = Message {
+    message_id: "mb-app-export-filter-glb",
+};
+const PICTURE_TITLE: Message = Message {
+    message_id: "mb-app-picture-title",
+};
+const PICTURE_FILTER: Message = Message {
+    message_id: "mb-app-picture-filter",
+};
+
+/// The commands of the window: those of the document and the picture.
+fn commands() -> Result<Registry> {
+    let mut registry = meshbuilder_commands::registry()?;
+    picture::register(&mut registry)?;
+    Ok(registry)
+}
+
 fn entry(
     id: &str,
     label: &Message,
@@ -103,7 +124,7 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
     let live = Live::default();
     let mut builder = ProductBuilder::new("meshbuilder", env!("CARGO_PKG_VERSION"))
         .with_types(meshbuilder_commands::types()?)
-        .with_commands(meshbuilder_commands::registry()?);
+        .with_commands(commands()?);
     app::register(builder.commands_mut())?;
     shell::prefs::register_settings(&mut builder)?;
     builder.package_extension("meshb");
@@ -144,7 +165,7 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
         }),
     })?;
     builder.extraction_dependents(extract::dependents);
-    let commands = meshbuilder_commands::registry()?;
+    let commands = self::commands()?;
     // The identifier itself is a readable name when a catalog does not load.
     let names: Names = |language, id| {
         localizer(&[language.to_owned()]).map_or_else(|_| id.to_owned(), |l| l.format(id, &[]).text)
@@ -165,8 +186,19 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
             filters: vec![
                 filter(&EXPORT_FILTER_OBJ, "obj"),
                 filter(&EXPORT_FILTER_STL, "stl"),
+                filter(&EXPORT_FILTER_PLY, "ply"),
+                filter(&EXPORT_FILTER_GLB, "glb"),
             ],
             default_name: Some("{document}.obj".into()),
+        },
+    );
+    builder.path_dialog(
+        PICTURE,
+        PathDialog {
+            mode: PathMode::Save,
+            title: PICTURE_TITLE.message_id.into(),
+            filters: vec![filter(&PICTURE_FILTER, "png")],
+            default_name: Some("{document}.png".into()),
         },
     );
     let extensions = ["obj", "stl", "ply", "glb", "gltf"];
@@ -227,9 +259,10 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
             MenuItem::Separator,
             item(IMPORT_MESH),
             item(EXPORT_MESH),
+            item(PICTURE),
         ],
     });
-    let mut registry = meshbuilder_commands::registry()?;
+    let mut registry = commands()?;
     app::register(&mut registry)?;
     Ok(ShellConfig {
         layout: DockLayout::new(root, Vec::new())?,

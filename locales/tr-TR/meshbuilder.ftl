@@ -96,3 +96,7 @@ mb-app-tab-select = Seçim
 mb-app-tab-shape = Biçim
 mb-app-tab-uv = UV
 mb-app-tab-sculpt = Yontma
+mb-app-export-filter-ply = PLY dosyası
+mb-app-export-filter-glb = GLB dosyası
+mb-app-picture-title = Resim kaydet
+mb-app-picture-filter = PNG resmi

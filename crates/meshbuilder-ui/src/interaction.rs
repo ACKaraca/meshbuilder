@@ -42,11 +42,15 @@ use crate::focus::{self, Focus, WORLD, converted, mesh_of, of_components, of_obj
 use crate::gizmo::{AXES, Gizmo, Handle, Verb};
 use crate::live::{Display, Edited, Live};
 use crate::pick::{Component, Mode, Pointer, Scene, pick};
+use crate::picture::PICTURE;
 use crate::region::{Region, pick_region};
 use crate::sculpt::Sculpting;
 use crate::session::{Hold, Session, Snap, Subject};
 use crate::shortcuts;
 use crate::tooling::Last;
+
+/// The commands on a file: the shell asks for it, and they run in its folder.
+pub(crate) const FILES: [&str; 3] = [EXPORT_MESH, IMPORT_MESH, PICTURE];
 
 /// A press that stays within this many pixels is a click and moves nothing.
 const DRAG_THRESHOLD: f64 = 4.0;
@@ -761,8 +765,8 @@ impl MeshInteraction {
             LineAction::ClearInput => return Ok(()),
         };
         if let LineStep::Start { command, preset } = &step {
-            // The shell asks for the file of an import or export.
-            if [EXPORT_MESH, IMPORT_MESH].contains(command) && !preset.contains_key("path") {
+            // The shell asks for the file of an import, export or picture.
+            if FILES.contains(command) && !preset.contains_key("path") {
                 self.line.cancel();
                 cx.ask(Intent {
                     command: (*command).to_owned(),
