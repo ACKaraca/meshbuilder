@@ -9,19 +9,21 @@ use arc_command::{CommandSpec, Context, IdParam, QuantityParam, Registry};
 use arc_doc::{FieldPath, Header, Snapshot, Txn, TypeKey, Value, ValueType};
 use meshbuilder_model::edit::middle;
 use meshbuilder_model::error::codes::SHAPE_FIELDS;
-use meshbuilder_model::generator::Generator;
 use meshbuilder_model::scene::{
-    self, MESH, MeshData, OBJECT, OBJECT_FIELDS, SceneObject, Shape, placement_values,
+    self, MESH, MeshData, OBJECT, OBJECT_FIELDS, SceneObject, placement_values,
 };
 use meshbuilder_model::transform::{Matrix, Placement};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::codes;
-use crate::{Changed, Message, edit, quantity, targets};
+use crate::mesh::target;
+use crate::{Changed, Message, edit, quantity, shapes, targets};
 
 /// Creates a primitive.
 pub const CREATE: &str = "meshbuilder.primitive.create";
+/// Changes the settings of a shape that was not edited.
+pub const SET: &str = "meshbuilder.primitive.set";
 /// Creates another object with the mesh of an object.
 pub const INSTANCE: &str = "meshbuilder.object.instance";
 /// Places an object.
@@ -41,28 +43,13 @@ pub const DUPLICATE: &str = "meshbuilder.object.duplicate";
 /// Deletes objects.
 pub const DELETE: &str = "meshbuilder.object.delete";
 
-/// The shape of a new primitive.
-#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ShapeParam {
-    /// A box: `width`, `depth` and `height`.
-    Box,
-    /// A plane: `width` and `depth`.
-    Plane,
-    /// A cylinder: `radius`, `height` and `segments`.
-    Cylinder,
-    /// A sphere: `radius`, `segments` and `rings`.
-    Sphere,
-    /// A cone: `radius`, `top_radius`, `height` and `segments`.
-    Cone,
-}
-
 /// Parameters of [`CREATE`]. A size of another shape is refused.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Create {
     /// The shape.
-    pub shape: ShapeParam,
+    #[schemars(schema_with = "shapes::name_schema")]
+    pub shape: String,
     /// The object name; by default the name of the shape. A number is added to a taken name.
     #[serde(default)]
     #[schemars(length(min = 1, max = 256))]
@@ -70,27 +57,58 @@ pub struct Create {
     /// The position of the center in meters; the origin by default.
     #[serde(default)]
     pub position: [f64; 3],
-    /// The size along X; 1 m by default.
+    /// The size along X.
     #[serde(default)]
     pub width: Option<QuantityParam>,
-    /// The size along Y; 1 m by default.
+    /// The size along Y.
     #[serde(default)]
     pub depth: Option<QuantityParam>,
-    /// The size along Z; 1 m by default.
+    /// The size along Z.
     #[serde(default)]
     pub height: Option<QuantityParam>,
-    /// The radius; 0.5 m by default.
+    /// The radius.
     #[serde(default)]
     pub radius: Option<QuantityParam>,
-    /// The radius at the top of a cone; 0 by default, which ends in a point.
+    /// The radius at the top of a cone; zero ends in a point.
     #[serde(default)]
     pub top_radius: Option<QuantityParam>,
-    /// The faces around the axis, 3 to 1024; 32 by default.
+    /// The faces around the axis.
     #[serde(default)]
     pub segments: Option<u32>,
-    /// The bands of a sphere from pole to pole, 2 to 512; 16 by default.
+    /// The bands of a sphere from pole to pole, or of each end of a capsule.
     #[serde(default)]
     pub rings: Option<u32>,
+    /// Any settings of the shape, such as `{"major_radius": 1}` for a torus. What is left out
+    /// has its default.
+    #[serde(default)]
+    #[schemars(schema_with = "shapes::settings_schema")]
+    pub settings: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// Parameters of [`SET`].
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetShape {
+    /// The scene object; the selected one by default.
+    #[serde(default)]
+    pub id: Option<IdParam>,
+    /// The settings to change; the others stay.
+    #[schemars(schema_with = "shapes::settings_schema")]
+    pub settings: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Changes the settings of a shape that was not edited.
+fn set_shape(ctx: &mut Context<'_>, p: SetShape) -> Result<Changed> {
+    let object = target(ctx, p.id)?;
+    let limits = *ctx.limits();
+    let txn = ctx.txn()?;
+    let id = SceneObject::of(txn.snapshot(), object)?
+        .mesh
+        .ok_or_else(|| Error::new(codes::NO_MESH))?;
+    let (name, mut settings) = shapes::settings_of(&MeshData::of(txn.snapshot(), id, &limits)?)?;
+    shapes::merge(&mut settings, p.settings)?;
+    write_mesh(txn, id, &shapes::data(&name, settings)?)?;
+    Ok(Changed { objects: 1 })
 }
 
 /// The result of a creating command.
@@ -127,82 +145,38 @@ fn create_object(
     Ok(id)
 }
 
-/// The generator of a shape that is not one of the first four, with the sizes `p` gives.
-fn generated(ctx: &Context<'_>, shape: &str, p: &Create) -> Result<MeshData> {
-    let mut settings = serde_json::Map::new();
-    settings.insert("shape".into(), shape.into());
-    for (name, given) in [
+fn create(ctx: &mut Context<'_>, p: Create) -> Result<Created> {
+    let shape = shapes::shapes()
+        .into_iter()
+        .find(|s| s.name == p.shape)
+        .ok_or_else(|| Error::new(codes::FIELD_VALUE).with_arg("field", "shape"))?;
+    let serde_json::Value::Object(mut settings) = shape.defaults else {
+        return Err(Error::new(SHAPE_FIELDS));
+    };
+    let mut given = p.settings.unwrap_or_default();
+    for (name, length) in [
         ("width", &p.width),
         ("depth", &p.depth),
         ("height", &p.height),
         ("radius", &p.radius),
         ("top_radius", &p.top_radius),
     ] {
-        if let Some(given) = given {
-            let value = quantity(ctx, given, Dimension::LENGTH)?.value();
-            settings.insert(name.into(), value.into());
+        if let Some(length) = length {
+            let value = quantity(ctx, length, Dimension::LENGTH)?.value();
+            given.insert(name.into(), value.into());
         }
     }
-    for (name, given) in [("segments", p.segments), ("rings", p.rings)] {
-        if let Some(given) = given {
-            settings.insert(name.into(), given.into());
+    for (name, count) in [("segments", p.segments), ("rings", p.rings)] {
+        if let Some(count) = count {
+            given.insert(name.into(), count.into());
         }
     }
-    let generator: Generator = serde_json::from_value(settings.into())
-        .map_err(|e| Error::new(SHAPE_FIELDS).with_source(e))?;
-    generator.check()?;
-    Ok(MeshData::Generated(generator))
-}
-
-fn create(ctx: &mut Context<'_>, p: Create) -> Result<Created> {
-    // The used sizes take their default; an unused one stays as given and fails the shape check.
-    let used: &[&str] = match p.shape {
-        ShapeParam::Box => &["width", "depth", "height"],
-        ShapeParam::Plane => &["width", "depth"],
-        ShapeParam::Cylinder => &["radius", "height", "segments"],
-        ShapeParam::Sphere => &["radius", "segments", "rings"],
-        ShapeParam::Cone => &[],
-    };
-    let length = |name: &str, given: &Option<QuantityParam>, default: f64| {
-        let default = used.contains(&name).then_some(QuantityParam::Si(default));
-        let param = given.clone().or(default);
-        param
-            .map(|q| quantity(ctx, &q, Dimension::LENGTH).map(Value::Quantity))
-            .transpose()
-    };
-    let count = |name: &str, given: Option<u32>, default: u32| {
-        let default = used.contains(&name).then_some(default);
-        given.or(default).map(|n| Value::I64(n.into()))
-    };
-    let (shape, name) = match p.shape {
-        ShapeParam::Box => (Shape::Box, "Box"),
-        ShapeParam::Plane => (Shape::Plane, "Plane"),
-        ShapeParam::Cylinder => (Shape::Cylinder, "Cylinder"),
-        ShapeParam::Sphere => (Shape::Sphere, "Sphere"),
-        ShapeParam::Cone => (Shape::Edited, "Cone"),
-    };
-    let generator = match p.shape {
-        ShapeParam::Cone => Some(generated(ctx, "cone", &p)?),
-        _ if p.top_radius.is_some() => return Err(Error::new(SHAPE_FIELDS)),
-        _ => None,
-    };
-    let values = vec![
-        Some(Value::Enum(shape as u32)),
-        length("width", &p.width, 1.0)?,
-        length("depth", &p.depth, 1.0)?,
-        length("height", &p.height, 1.0)?,
-        length("radius", &p.radius, 0.5)?,
-        count("segments", p.segments, 32),
-        count("rings", p.rings, 16),
-        None,
-        None,
-        None,
-    ];
-    let values = generator.map_or(values, |generator| generator.values());
+    shapes::merge(&mut settings, given)?;
+    let values = shapes::data(shape.name, settings)?.values();
     let mesh: ObjectId = ctx.new_id();
     ctx.txn()?.create(MESH, mesh, Header::default(), values)?;
     let object = SceneObject {
-        name: p.name.unwrap_or_else(|| name.to_owned()),
+        name: p.name.unwrap_or_else(|| shape.object_name.to_owned()),
         placement: Placement {
             translation: Point3::from(p.position),
             ..Placement::default()
@@ -698,6 +672,12 @@ const CREATE_LABEL: Message = Message {
 const CREATE_DESCRIPTION: Message = Message {
     message_id: "mb-cmd-primitive-create-description",
 };
+const SET_LABEL: Message = Message {
+    message_id: "mb-cmd-primitive-set",
+};
+const SET_DESCRIPTION: Message = Message {
+    message_id: "mb-cmd-primitive-set-description",
+};
 const INSTANCE_LABEL: Message = Message {
     message_id: "mb-cmd-object-instance",
 };
@@ -757,6 +737,7 @@ const DELETE_DESCRIPTION: Message = Message {
 ///
 /// # Errors
 /// The registry's errors, such as `cmd.duplicate`.
+#[allow(clippy::too_many_lines, reason = "a list")]
 pub fn register(registry: &mut Registry) -> Result<()> {
     edit(
         registry,
@@ -768,6 +749,16 @@ pub fn register(registry: &mut Registry) -> Result<()> {
         )
         .with_positional(["shape"])
         .with_example(serde_json::json!({"shape": "box", "width": "2 m", "height": 0.5})),
+    )?;
+    edit(
+        registry,
+        CommandSpec::new(
+            SET,
+            SET_LABEL.message_id,
+            SET_DESCRIPTION.message_id,
+            set_shape,
+        )
+        .with_example(serde_json::json!({"settings": {"segments": 12}})),
     )?;
     edit(
         registry,

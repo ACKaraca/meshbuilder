@@ -25,3 +25,4 @@ mb-model-hierarchy-too-deep = Sahne hiyerarşisi en çok { $max } düzey derin o
 mb-model-wrong-type = Komut bu türden bir nesneyle çalışmaz.
 mb-model-setting-range = { $field } değeri izin verilen aralığın dışında.
 mb-model-settings-invalid = Kayıtlı ayarlar okunamıyor.
+mb-model-uv-missing = Önce doku koordinatlarını açın veya izdüşürün.

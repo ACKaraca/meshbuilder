@@ -14,11 +14,12 @@ use meshbuilder_commands::mesh::{
     DELETE_COMPONENTS, EXTRUDE, FACES, INSET, LOOP, MERGE, MOVE, ROTATE, SCALE, SUBDIVIDE,
 };
 use meshbuilder_commands::object::{
-    CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, PARENT, ROTATE_OBJECTS, SCALE_OBJECTS,
+    CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, PARENT, ROTATE_OBJECTS, SCALE_OBJECTS, SET,
     SET_FIELD, TRANSFORM,
 };
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
-use meshbuilder_model::scene::{self, MESH, OBJECT, SceneObject};
+use meshbuilder_model::material;
+use meshbuilder_model::scene::{self, MATERIAL, MESH, OBJECT, SceneObject};
 use serde_json::{Value, json};
 
 /// The identifier of the face of `object` whose normal points up.
@@ -50,9 +51,20 @@ fn undo_and_redo_restore_every_command_exactly() {
     let edge = mesh.edges().all[0].map(|v| mesh.vertices()[v as usize].0.to_string());
     let file = env.dir.join("scene.obj");
     env.run(EXPORT_MESH, json!({"path": file}));
+    // A mesh with texture coordinates to move and pack.
+    let c = env.run(CREATE, json!({"shape": "box", "position": [9, 0, 0]}));
+    env.run(
+        "meshbuilder.mesh.project_uv",
+        json!({"id": c["id"], "scale": 0.5}),
+    );
     let cases = [
+        ("meshbuilder.mesh.project_uv", json!({"id": c["id"]})),
+        ("meshbuilder.mesh.unwrap", json!({"id": c["id"]})),
+        ("meshbuilder.mesh.transform_uv", json!({"id": c["id"]})),
+        ("meshbuilder.mesh.pack_uv", json!({"id": c["id"]})),
         (IMPORT_MESH, json!({"path": file})),
         (CREATE, json!({"shape": "cylinder"})),
+        (SET, json!({"id": a["id"], "settings": {"width": "3 m"}})),
         (INSTANCE, json!({"id": a["id"], "offset": [2, 0, 0]})),
         (
             TRANSFORM,
@@ -454,8 +466,12 @@ fn exported_files_hold_the_placed_triangles() {
             out["bytes"].as_u64(),
             Some(std::fs::metadata(path).unwrap().len())
         );
-        // Two boxes of six quadrilaterals each.
-        assert_eq!(out["report"]["summary"]["approximated"].as_u64(), Some(12));
+        // Two boxes of six quadrilaterals each, which only STL splits.
+        let split = if path == &obj { 0 } else { 12 };
+        assert_eq!(
+            out["report"]["summary"]["approximated"].as_u64(),
+            Some(split)
+        );
     }
     let bytes = std::fs::read(&obj).unwrap();
     let read =
@@ -615,4 +631,201 @@ fn a_gltf_scene_is_placed_by_its_nodes_and_stands_upright() {
         (size - arc_base::math::Vector3::new(3.0, 1.0, 2.0)).norm() < 1e-5,
         "{size}"
     );
+}
+
+#[test]
+fn a_shape_takes_new_settings_until_it_is_edited() {
+    let mut env = Env::new();
+    let torus = env.run(
+        CREATE,
+        json!({"shape": "torus", "settings": {"major_radius": "2 m"}, "segments": 12}),
+    );
+    let faces = env.run(FACES, json!({"id": torus["id"]}));
+    assert_eq!(faces["total"], 12 * 16);
+    env.run(SET, json!({"id": torus["id"], "settings": {"sides": 4}}));
+    let faces = env.run(FACES, json!({"id": torus["id"]}));
+    // The segments and the radius stay.
+    assert_eq!(faces["total"], 12 * 4);
+    let (_, _, [low, high]) = measured(&env, id(&torus["id"]));
+    assert!((high.x - low.x - 4.25).abs() < 1e-9, "{low} {high}");
+    let ball = env.run(CREATE, json!({"shape": "sphere"}));
+    env.run(SET, json!({"id": ball["id"], "settings": {"rings": 4}}));
+    assert_eq!(env.run(FACES, json!({"id": ball["id"]}))["total"], 32 * 4);
+    for (settings, code) in [
+        (json!({"radius": 1}), "mb.model.shape_fields"),
+        (json!({"sides": 2}), "mb.model.setting_range"),
+        (json!({"sides": "many"}), "cmd.params.invalid"),
+    ] {
+        let params = json!({"id": torus["id"], "settings": settings});
+        assert_eq!(env.code(SET, params), code);
+    }
+    let params = json!({"id": ball["id"], "settings": {"segments": 2}});
+    assert_eq!(env.code(SET, params), "doc.value.out_of_range");
+    let unknown = json!({"shape": "teapot"});
+    assert_eq!(env.code(CREATE, unknown), "cmd.params.invalid");
+    env.run(EXTRUDE, json!({"id": torus["id"], "distance": 0.1}));
+    let params = json!({"id": torus["id"], "settings": {"sides": 8}});
+    assert_eq!(env.code(SET, params), "mb.cmd.shape_edited");
+}
+
+/// Per face: its corner positions with their texture coordinates, and the name and look of its
+/// material. Sorted, so that the order of faces and corners does not matter.
+fn looks(env: &Env, object: ObjectId) -> Vec<String> {
+    let snapshot = env.snapshot();
+    let mesh = scene::mesh_of(&snapshot, object, &Limits::DEFAULT);
+    let mesh = mesh.unwrap().unwrap();
+    let materials = material::materials(&snapshot).unwrap();
+    let shared = SceneObject::of(&snapshot, object).unwrap().material;
+    let matrix = scene::world_matrix(&snapshot, object).unwrap();
+    let mut out: Vec<String> = mesh
+        .faces()
+        .iter()
+        .map(|(id, corners)| {
+            let face = mesh.attributes().face(*id);
+            let mut at: Vec<String> = corners
+                .iter()
+                .map(|v| {
+                    let (vertex, p) = mesh.vertices()[*v as usize];
+                    let p = matrix.point(&p);
+                    let uv = face.uv.iter().find(|(id, _)| *id == vertex);
+                    let uv = uv.map(|(_, uv)| uv.map(|c| format!("{c:.4}")));
+                    format!("{:.4} {:.4} {:.4} {uv:?}", p.x + 0.0, p.y + 0.0, p.z + 0.0)
+                })
+                .collect();
+            at.sort();
+            let m = &materials[&face.material.or(shared).unwrap()];
+            let s = &m.surface;
+            let [r, g, b] = s.color;
+            format!(
+                "{at:?} {} {r:.3} {g:.3} {b:.3} {:.3} {:.3} {:.3} {:.3}",
+                m.name, s.opacity, s.metallic, s.roughness, s.emission
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn materials_and_texture_coordinates_survive_obj_and_glb() {
+    let mut env = Env::new();
+    // Two four-sided faces of two materials, one of them metal that glows.
+    let obj = "mtllib looks.mtl\no Panel\n\
+        v 0 0 0\nv 1 0 0\nv 2 0 0\nv 0 1 0\nv 1 1 0\nv 2 1 0\n\
+        vt 0 0\nvt 0.5 0\nvt 1 0\nvt 0 0.25\nvt 0.5 0.25\nvt 1 0.25\n\
+        usemtl red paint\nf 1/1 2/2 5/5 4/4\nusemtl lamp\nf 2/2 3/3 6/6 5/5\n";
+    let mtl = "newmtl red paint\nKd 0.8 0.1 0.1\nPr 0.3\nPm 0\n\
+        newmtl lamp\nKd 1 0.5 0.2\nd 0.5\nPm 1\nPr 0.7\nKe 3 1.5 0.6\n";
+    let path = env.dir.join("panel.obj");
+    std::fs::write(&path, obj).unwrap();
+    std::fs::write(env.dir.join("looks.mtl"), mtl).unwrap();
+    let read = env.run(IMPORT_MESH, json!({"path": path}));
+    assert_eq!(
+        (
+            read["objects"].as_array().unwrap().len(),
+            read["faces"].as_u64()
+        ),
+        (1, Some(2))
+    );
+    let panel = id(&read["objects"][0]);
+    let original = looks(&env, panel);
+    assert_eq!(count(&env, MATERIAL), 2);
+    assert!(
+        original[1].contains("lamp 1.000 0.500 0.200 0.500 1.000 0.700 3.000"),
+        "{original:?}"
+    );
+
+    for name in ["out file.obj", "out.glb"] {
+        let path = env.dir.join(name);
+        env.run(
+            EXPORT_MESH,
+            json!({"path": path, "objects": [read["objects"][0]]}),
+        );
+        let back = env.run(IMPORT_MESH, json!({"path": path}));
+        assert_eq!(back["faces"].as_u64(), Some(2), "{name}");
+        assert_eq!(looks(&env, id(&back["objects"][0])), original, "{name}");
+        // The materials of the document are used again.
+        assert_eq!(count(&env, MATERIAL), 2, "{name}");
+    }
+    assert!(env.dir.join("out_file.mtl").exists());
+}
+
+#[test]
+fn glb_keeps_the_hierarchy_and_ply_holds_the_triangles() {
+    let mut env = Env::new();
+    let a = env.run(CREATE, json!({"shape": "box", "position": [1, 2, 3]}));
+    let b = env.run(CREATE, json!({"shape": "torus", "position": [4, 0, 0]}));
+    env.run(PARENT, json!({"id": b["id"], "parent": a["id"]}));
+    env.run(
+        TRANSFORM,
+        json!({"id": a["id"], "rotation": ["30 deg", 0, "90 deg"], "scale": [1, -1, 1]}),
+    );
+    let expected: Vec<_> = [&a, &b].map(|o| measured(&env, id(&o["id"]))).into();
+    let glb = env.dir.join("tree.glb");
+    let out = env.run(EXPORT_MESH, json!({"path": glb}));
+    // Both shapes lose their settings and nothing else of them is left out.
+    assert_eq!(out["report"]["summary"]["dropped"], 2);
+    let bytes = std::fs::read(&glb).unwrap();
+    let mut options = arc_io_mesh::ReadOptions::default();
+    let file = arc_io_mesh::gltf::read(&bytes, |_| None, &mut options).unwrap();
+    assert_eq!(file.scene.roots.len(), 1);
+    assert_eq!(file.scene.nodes[file.scene.roots[0]].children.len(), 1);
+    let back = env.run(IMPORT_MESH, json!({"path": glb}));
+    let objects = back["objects"].as_array().unwrap();
+    assert_eq!(objects.len(), 2);
+    for (object, expected) in objects.iter().zip(&expected) {
+        let (_, volume, [low, high]) = measured(&env, id(object));
+        assert!((volume - expected.1).abs() < 1e-5, "{volume}");
+        assert!((low - expected.2[0]).norm() < 1e-5, "{low}");
+        assert!((high - expected.2[1]).norm() < 1e-5, "{high}");
+    }
+
+    let ply = env.dir.join("tree.ply");
+    let out = env.run(EXPORT_MESH, json!({"path": ply, "objects": [a["id"]]}));
+    assert_eq!(out["triangles"], 12);
+    let back = env.run(IMPORT_MESH, json!({"path": ply}));
+    assert_eq!(
+        (back["vertices"].as_u64(), back["faces"].as_u64()),
+        (Some(8), Some(6))
+    );
+}
+
+#[test]
+fn a_gltf_file_reads_its_buffer_from_its_own_folder_only() {
+    use arc_io_mesh::{Encoding, WriteOptions};
+    let mut env = Env::new();
+    let a = env.run(CREATE, json!({"shape": "box"}));
+    let glb = env.dir.join("box.glb");
+    env.run(EXPORT_MESH, json!({"path": glb, "objects": [a["id"]]}));
+    let bytes = std::fs::read(&glb).unwrap();
+    let mut options = arc_io_mesh::ReadOptions::default();
+    let scene = arc_io_mesh::gltf::read(&bytes, |_| None, &mut options)
+        .unwrap()
+        .scene;
+    std::fs::create_dir(env.dir.join("parts")).unwrap();
+    for (uri, file, found) in [
+        ("box%20data.bin", "box data.bin", true),
+        ("../box.bin", "box.bin", false),
+    ] {
+        let mut options = WriteOptions::with_encoding(Encoding::Ascii);
+        options.buffer_name = Some(uri.to_owned());
+        let written = arc_io_mesh::gltf::write(&scene, &mut options).unwrap();
+        // The second file stands in a folder of its own and points out of it.
+        let folder = if found {
+            env.dir.clone()
+        } else {
+            env.dir.join("parts")
+        };
+        let path = folder.join("box.gltf");
+        std::fs::write(&path, written.bytes).unwrap();
+        std::fs::write(env.dir.join(file), written.buffer.unwrap()).unwrap();
+        let result = env.invoke(IMPORT_MESH, json!({"path": path}));
+        match result {
+            Ok(read) => assert!(found && read["faces"] == 6, "{read}"),
+            Err(error) => assert_eq!(
+                (found, error.code()),
+                (false, "io.mesh.resource_unavailable")
+            ),
+        }
+    }
 }

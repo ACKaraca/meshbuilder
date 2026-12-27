@@ -18,6 +18,7 @@ use serde::Serialize;
 pub mod error;
 pub mod mesh;
 pub mod object;
+pub mod shapes;
 pub mod tool;
 pub mod tools;
 

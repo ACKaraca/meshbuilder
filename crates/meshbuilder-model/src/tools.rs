@@ -11,6 +11,7 @@ pub mod loop_cut;
 pub mod place;
 pub mod remove;
 pub mod subdivide;
+pub mod uv;
 
 use std::collections::BTreeSet;
 

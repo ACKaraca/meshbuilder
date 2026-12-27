@@ -14,6 +14,7 @@ arc-command = { workspace = true }
 arc-doc = { workspace = true }
 arc-io-common = { workspace = true }
 arc-io-mesh = { workspace = true }
+arc-mesh = { workspace = true }
 meshbuilder-model = { path = "../meshbuilder-model" }
 schemars = { workspace = true }
 serde = { workspace = true }

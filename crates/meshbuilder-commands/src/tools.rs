@@ -6,6 +6,7 @@ use meshbuilder_model::tools::loop_cut::InsertLoop;
 use meshbuilder_model::tools::place::{Move, Rotate, Scale};
 use meshbuilder_model::tools::remove::{Delete, Merge};
 use meshbuilder_model::tools::subdivide::Subdivide;
+use meshbuilder_model::tools::uv::{PackUv, ProjectUv, TransformUv, Unwrap};
 
 use crate::Message;
 use crate::tool::Tool;
@@ -39,6 +40,11 @@ pub fn tools() -> Vec<Tool> {
         tool!(Move, message_id: "mb-cmd-mesh-move", message_id: "mb-cmd-mesh-move-description"),
         tool!(Rotate, message_id: "mb-cmd-mesh-rotate", message_id: "mb-cmd-mesh-rotate-description"),
         tool!(Scale, message_id: "mb-cmd-mesh-scale", message_id: "mb-cmd-mesh-scale-description"),
+        // Texture coordinates.
+        tool!(ProjectUv, message_id: "mb-cmd-mesh-project-uv", message_id: "mb-cmd-mesh-project-uv-description"),
+        tool!(Unwrap, message_id: "mb-cmd-mesh-unwrap", message_id: "mb-cmd-mesh-unwrap-description"),
+        tool!(TransformUv, message_id: "mb-cmd-mesh-transform-uv", message_id: "mb-cmd-mesh-transform-uv-description"),
+        tool!(PackUv, message_id: "mb-cmd-mesh-pack-uv", message_id: "mb-cmd-mesh-pack-uv-description"),
     ]
 }
 
@@ -68,6 +74,51 @@ pub fn setting_label(name: &str) -> Option<&'static str> {
         "position" => Message { message_id: "mb-set-position" },
         "rotation" => Message { message_id: "mb-set-rotation" },
         "scale" => Message { message_id: "mb-set-scale" },
+        "major_radius" => Message { message_id: "mb-set-major-radius" },
+        "minor_radius" => Message { message_id: "mb-set-minor-radius" },
+        "sides" => Message { message_id: "mb-set-sides" },
+        "kind" => Message { message_id: "mb-set-kind" },
+        "tetrahedron" => Message { message_id: "mb-set-tetrahedron" },
+        "octahedron" => Message { message_id: "mb-set-octahedron" },
+        "dodecahedron" => Message { message_id: "mb-set-dodecahedron" },
+        "icosahedron" => Message { message_id: "mb-set-icosahedron" },
+        "columns" => Message { message_id: "mb-set-columns" },
+        "rows" => Message { message_id: "mb-set-rows" },
+        "rounding" => Message { message_id: "mb-set-rounding" },
+        "x_segments" => Message { message_id: "mb-set-x-segments" },
+        "y_segments" => Message { message_id: "mb-set-y-segments" },
+        "z_segments" => Message { message_id: "mb-set-z-segments" },
+        "wire_radius" => Message { message_id: "mb-set-wire-radius" },
+        "turns" => Message { message_id: "mb-set-turns" },
+        "segments" => Message { message_id: "mb-set-segments" },
+        "radius" => Message { message_id: "mb-set-radius" },
+        "top_radius" => Message { message_id: "mb-set-top-radius" },
+        "height" => Message { message_id: "mb-set-height" },
+        "width" => Message { message_id: "mb-set-width" },
+        "rings" => Message { message_id: "mb-set-rings" },
+        "inner_radius" => Message { message_id: "mb-set-inner-radius" },
+        "steps" => Message { message_id: "mb-set-steps" },
+        "tooth_depth" => Message { message_id: "mb-set-tooth-depth" },
+        "teeth" => Message { message_id: "mb-set-teeth" },
+        "points" => Message { message_id: "mb-set-points" },
+        "profile" => Message { message_id: "mb-set-profile" },
+        "caps" => Message { message_id: "mb-set-caps" },
+        "path" => Message { message_id: "mb-set-path" },
+        "closed" => Message { message_id: "mb-set-closed" },
+        "smooth" => Message { message_id: "mb-set-smooth" },
+        "samples" => Message { message_id: "mb-set-samples" },
+        "method" => Message { message_id: "mb-set-method" },
+        "planar" => Message { message_id: "mb-set-planar" },
+        "box" => Message { message_id: "mb-set-box" },
+        "cylinder" => Message { message_id: "mb-set-cylinder" },
+        "sphere" => Message { message_id: "mb-set-sphere" },
+        "x" => Message { message_id: "mb-set-x" },
+        "y" => Message { message_id: "mb-set-y" },
+        "z" => Message { message_id: "mb-set-z" },
+        "normal" => Message { message_id: "mb-set-normal" },
+        "scale" => Message { message_id: "mb-set-scale" },
+        "margin" => Message { message_id: "mb-set-margin" },
+        "offset" => Message { message_id: "mb-set-offset" },
         _ => return None,
     };
     Some(message.message_id)
