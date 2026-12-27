@@ -66,7 +66,7 @@ impl Drawing {
         outcome.unwrap().value
     }
 
-    fn mesh(&self) -> PolyMesh {
+    fn mesh(&self) -> std::sync::Arc<PolyMesh> {
         let mesh = scene::mesh_of(&self.document.snapshot(), self.ball, &Limits::DEFAULT);
         mesh.unwrap().unwrap()
     }
@@ -86,6 +86,7 @@ fn views() -> [ViewProjection; 2] {
 
 fn pointer(view: &ViewProjection, pixel: [f64; 2]) -> Pointer {
     Pointer {
+        through: false,
         camera: *view.frame(),
         at: view.pixel_to_model(pixel).unwrap(),
         pixels_per_unit: view.pixels_per_unit().unwrap(),
@@ -138,13 +139,13 @@ fn a_stroke_shows_what_its_command_commits_and_the_next_one_goes_on_from_there()
         tool.drag(&pointer(&view, [middle[0] + 80.0, middle[1]]));
         let (_, shown) = tool.preview().unwrap();
         assert!(tool.preview().is_none(), "nothing new");
-        assert_ne!(*shown, before);
+        assert_ne!(shown, before);
         let params = tool.release().unwrap();
         let count = params["samples"].as_array().unwrap().len();
         assert!((8..40).contains(&count), "{count}");
         assert!(tool.release().is_none());
         drawing.run(SCULPT, Value::Object(params));
-        assert_eq!(drawing.mesh(), *shown);
+        assert_eq!(drawing.mesh(), shown);
 
         // The next stroke starts on the raised surface; undo goes back.
         tool.refresh(&drawing.document.snapshot()).unwrap();

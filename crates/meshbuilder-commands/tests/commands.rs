@@ -5,7 +5,6 @@
 
 mod common;
 
-use std::sync::Arc;
 
 use arc_base::math::Point3;
 use arc_base::{Limits, ObjectId};
