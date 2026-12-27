@@ -3,7 +3,7 @@
 Polygon and subdivision modeling, sculpting, texturing, rigging, animation, motion capture and effects
 in one native application of the Arc suite.
 
-> **Status: early development.** No builds are published yet. A first modeler with shapes, editing of vertices, edges and faces, saving, OBJ, STL, PLY and glTF import and OBJ and STL export runs from source ([what exists](docs/architecture/overview.md#implemented-so-far)); the rest of this repository is the product definition, architecture and roadmap that implementation follows.
+> **Status: early development.** No builds are published yet. A modeler with 22 shapes, mesh tools, modifiers, sculpting, UV coordinates, materials, keyframe animation, pictures and OBJ, STL, PLY and GLB exchange runs from source ([what exists](docs/architecture/overview.md#implemented-so-far)); the rest of this repository is the product definition, architecture and roadmap that implementation follows.
 
 ## What it is
 
