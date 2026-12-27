@@ -6,6 +6,7 @@ use meshbuilder_model::tools::loop_cut::InsertLoop;
 use meshbuilder_model::tools::place::{Move, Rotate, Scale};
 use meshbuilder_model::tools::remove::{Delete, Merge};
 use meshbuilder_model::tools::subdivide::Subdivide;
+use meshbuilder_model::tools::uv::{PackUv, ProjectUv, TransformUv, Unwrap};
 
 use crate::Message;
 use crate::tool::Tool;
@@ -39,6 +40,11 @@ pub fn tools() -> Vec<Tool> {
         tool!(Move, message_id: "mb-cmd-mesh-move", message_id: "mb-cmd-mesh-move-description"),
         tool!(Rotate, message_id: "mb-cmd-mesh-rotate", message_id: "mb-cmd-mesh-rotate-description"),
         tool!(Scale, message_id: "mb-cmd-mesh-scale", message_id: "mb-cmd-mesh-scale-description"),
+        // Texture coordinates.
+        tool!(ProjectUv, message_id: "mb-cmd-mesh-project-uv", message_id: "mb-cmd-mesh-project-uv-description"),
+        tool!(Unwrap, message_id: "mb-cmd-mesh-unwrap", message_id: "mb-cmd-mesh-unwrap-description"),
+        tool!(TransformUv, message_id: "mb-cmd-mesh-transform-uv", message_id: "mb-cmd-mesh-transform-uv-description"),
+        tool!(PackUv, message_id: "mb-cmd-mesh-pack-uv", message_id: "mb-cmd-mesh-pack-uv-description"),
     ]
 }
 
@@ -95,6 +101,18 @@ pub fn setting_label(name: &str) -> Option<&'static str> {
         "closed" => Message { message_id: "mb-set-closed" },
         "smooth" => Message { message_id: "mb-set-smooth" },
         "samples" => Message { message_id: "mb-set-samples" },
+        "method" => Message { message_id: "mb-set-method" },
+        "planar" => Message { message_id: "mb-set-planar" },
+        "box" => Message { message_id: "mb-set-box" },
+        "cylinder" => Message { message_id: "mb-set-cylinder" },
+        "sphere" => Message { message_id: "mb-set-sphere" },
+        "x" => Message { message_id: "mb-set-x" },
+        "y" => Message { message_id: "mb-set-y" },
+        "z" => Message { message_id: "mb-set-z" },
+        "normal" => Message { message_id: "mb-set-normal" },
+        "scale" => Message { message_id: "mb-set-scale" },
+        "margin" => Message { message_id: "mb-set-margin" },
+        "offset" => Message { message_id: "mb-set-offset" },
         _ => return None,
     };
     Some(message.message_id)

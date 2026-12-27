@@ -145,6 +145,12 @@ pub mod codes {
         category: Category::CorruptData,
         message_id: "mb-model-settings-invalid",
     };
+    /// The faces have no texture coordinates to move or pack.
+    pub const UV_MISSING: ErrorCode = ErrorCode {
+        code: "mb.model.uv_missing",
+        category: Category::InvalidInput,
+        message_id: "mb-model-uv-missing",
+    };
 
     /// Every code of this crate.
     pub const ALL: &[ErrorCode] = &[
@@ -171,6 +177,7 @@ pub mod codes {
         WRONG_TYPE,
         SETTING_RANGE,
         SETTINGS_INVALID,
+        UV_MISSING,
     ];
 }
 

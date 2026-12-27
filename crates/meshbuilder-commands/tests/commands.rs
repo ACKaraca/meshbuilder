@@ -50,7 +50,17 @@ fn undo_and_redo_restore_every_command_exactly() {
     let edge = mesh.edges().all[0].map(|v| mesh.vertices()[v as usize].0.to_string());
     let file = env.dir.join("scene.obj");
     env.run(EXPORT_MESH, json!({"path": file}));
+    // A mesh with texture coordinates to move and pack.
+    let c = env.run(CREATE, json!({"shape": "box", "position": [9, 0, 0]}));
+    env.run(
+        "meshbuilder.mesh.project_uv",
+        json!({"id": c["id"], "scale": 0.5}),
+    );
     let cases = [
+        ("meshbuilder.mesh.project_uv", json!({"id": c["id"]})),
+        ("meshbuilder.mesh.unwrap", json!({"id": c["id"]})),
+        ("meshbuilder.mesh.transform_uv", json!({"id": c["id"]})),
+        ("meshbuilder.mesh.pack_uv", json!({"id": c["id"]})),
         (IMPORT_MESH, json!({"path": file})),
         (CREATE, json!({"shape": "cylinder"})),
         (SET, json!({"id": a["id"], "settings": {"width": "3 m"}})),
