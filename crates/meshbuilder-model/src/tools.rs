@@ -5,14 +5,20 @@
 //! its own, and a split puts its new vertices into the neighboring faces as well, so no gap
 //! opens beside it.
 
+pub mod clean;
+pub mod copy;
+pub mod extend;
 pub mod extrude;
 pub mod inset;
 pub mod loop_cut;
+pub mod normals;
 pub mod place;
 pub mod remove;
+pub mod shape;
 pub mod subdivide;
+pub mod topology;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use arc_base::math::Vector3;
 use arc_base::{Error, Result, Tolerance};
@@ -48,6 +54,101 @@ pub(crate) fn check_length(length: f64) -> Result<()> {
     } else {
         Err(Error::new(codes::DISTANCE_INVALID))
     }
+}
+
+/// Refuses a request that would leave the mesh as it is.
+pub(crate) fn some_change(changed: bool) -> Result<()> {
+    if changed {
+        Ok(())
+    } else {
+        Err(Error::new(codes::NOTHING_TO_CHANGE))
+    }
+}
+
+/// The error for a setting outside its range.
+pub(crate) fn out_of_range(field: &'static str) -> Error {
+    Error::new(codes::SETTING_RANGE).with_arg("field", field)
+}
+
+/// The unit normal of every vertex from the faces around it; zero where they cancel out.
+pub(crate) fn vertex_normals(mesh: &PolyMesh) -> Vec<Vector3> {
+    let mut out = vec![Vector3::zeros(); mesh.vertices().len()];
+    for (_, corners) in mesh.faces() {
+        let direction = newell(&mesh.corner_positions(corners)).unwrap_or_default();
+        for v in corners {
+            if let Some(sum) = out.get_mut(*v as usize) {
+                *sum += direction;
+            }
+        }
+    }
+    for sum in &mut out {
+        *sum = sum
+            .try_normalize(Tolerance::DEFAULT.angular)
+            .unwrap_or_default();
+    }
+    out
+}
+
+/// The number of the group of each of `count` items, where each pair of `joined` is in one
+/// group. A group has the number of its first item.
+pub(crate) fn groups(count: usize, joined: impl IntoIterator<Item = [usize; 2]>) -> Vec<usize> {
+    fn root(of: &mut [usize], mut item: usize) -> usize {
+        while let Some(&up) = of.get(item) {
+            if up == item {
+                break;
+            }
+            let above = of.get(up).copied().unwrap_or(up);
+            if let Some(slot) = of.get_mut(item) {
+                *slot = above;
+            }
+            item = above;
+        }
+        item
+    }
+    let mut of: Vec<usize> = (0..count).collect();
+    for [a, b] in joined {
+        let (a, b) = (root(&mut of, a), root(&mut of, b));
+        if let Some(slot) = of.get_mut(a.max(b)) {
+            *slot = a.min(b);
+        }
+    }
+    (0..count).map(|item| root(&mut of, item)).collect()
+}
+
+/// `out` with the texture coordinates the faces of `faces` had in `source`: each entry is a face
+/// of `out` and the faces of `source` it was made from. `twins` names, for a new vertex, the one
+/// of `source` it is a copy of.
+pub(crate) fn keep_uv(
+    source: &PolyMesh,
+    out: PolyMesh,
+    faces: &[(ComponentId, Vec<ComponentId>)],
+    twins: &HashMap<ComponentId, ComponentId>,
+) -> PolyMesh {
+    let mut attributes = out.attributes().clone();
+    let corners: HashMap<ComponentId, &Vec<u32>> =
+        out.faces().iter().map(|(id, c)| (*id, c)).collect();
+    for (face, from) in faces {
+        let mut known: HashMap<ComponentId, [f64; 2]> = HashMap::new();
+        for id in from {
+            for (vertex, uv) in source.attributes().face(*id).uv {
+                known.entry(vertex).or_insert(uv);
+            }
+        }
+        let Some(ring) = corners.get(face).filter(|_| !known.is_empty()) else {
+            continue;
+        };
+        let uv: Option<Vec<_>> = ring
+            .iter()
+            .filter_map(|v| out.vertices().get(*v as usize))
+            .map(|(id, _)| Some((*id, *known.get(twins.get(id).unwrap_or(id))?)))
+            .collect();
+        if let Some(uv) = uv {
+            let mut own = attributes.face(*face);
+            own.uv = uv;
+            attributes.set_face(*face, own);
+        }
+    }
+    out.with_attributes(attributes)
 }
 
 #[cfg(test)]

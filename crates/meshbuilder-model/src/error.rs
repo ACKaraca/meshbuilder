@@ -146,6 +146,43 @@ pub mod codes {
         message_id: "mb-model-settings-invalid",
     };
 
+    /// The request would change nothing.
+    pub const NOTHING_TO_CHANGE: ErrorCode = ErrorCode {
+        code: "mb.model.nothing_to_change",
+        category: Category::InvalidInput,
+        message_id: "mb-model-nothing-to-change",
+    };
+    /// The faces around what is picked do not join into one polygon.
+    pub const DISSOLVE_UNAVAILABLE: ErrorCode = ErrorCode {
+        code: "mb.model.dissolve_unavailable",
+        category: Category::InvalidInput,
+        message_id: "mb-model-dissolve-unavailable",
+    };
+    /// The picked edges leave no vertex that can be opened.
+    pub const RIP_UNAVAILABLE: ErrorCode = ErrorCode {
+        code: "mb.model.rip_unavailable",
+        category: Category::InvalidInput,
+        message_id: "mb-model-rip-unavailable",
+    };
+    /// No picked edge lies between two faces that it can turn in.
+    pub const SPIN_UNAVAILABLE: ErrorCode = ErrorCode {
+        code: "mb.model.spin_unavailable",
+        category: Category::InvalidInput,
+        message_id: "mb-model-spin-unavailable",
+    };
+    /// No face has two picked vertices that are not yet joined.
+    pub const CONNECT_UNAVAILABLE: ErrorCode = ErrorCode {
+        code: "mb.model.connect_unavailable",
+        category: Category::InvalidInput,
+        message_id: "mb-model-connect-unavailable",
+    };
+    /// The picked edges have no neighboring edges to slide along.
+    pub const SLIDE_UNAVAILABLE: ErrorCode = ErrorCode {
+        code: "mb.model.slide_unavailable",
+        category: Category::InvalidInput,
+        message_id: "mb-model-slide-unavailable",
+    };
+
     /// Every code of this crate.
     pub const ALL: &[ErrorCode] = &[
         MESH_INVALID,
@@ -171,6 +208,12 @@ pub mod codes {
         WRONG_TYPE,
         SETTING_RANGE,
         SETTINGS_INVALID,
+        NOTHING_TO_CHANGE,
+        DISSOLVE_UNAVAILABLE,
+        RIP_UNAVAILABLE,
+        SPIN_UNAVAILABLE,
+        CONNECT_UNAVAILABLE,
+        SLIDE_UNAVAILABLE,
     ];
 }
 

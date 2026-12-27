@@ -7,6 +7,18 @@ use meshbuilder_model::tools::place::{Move, Rotate, Scale};
 use meshbuilder_model::tools::remove::{Delete, Merge};
 use meshbuilder_model::tools::subdivide::Subdivide;
 
+use meshbuilder_model::tools::clean::Clean;
+use meshbuilder_model::tools::copy::{DuplicateFaces, Mirror, Solidify, Symmetrize};
+use meshbuilder_model::tools::extend::ExtrudeEdges;
+use meshbuilder_model::tools::normals::{Flip, MakeConsistent, MarkEdges, Shade};
+use meshbuilder_model::tools::shape::{
+    Align, Flatten, Randomize, Relax, ShrinkFatten, Slide, ToSphere,
+};
+use meshbuilder_model::tools::topology::{
+    Collapse, Connect, Dissolve, MergeNear, Poke, Quadrangulate, Rip, Separate, SpinEdge,
+    SplitEdges, Triangulate,
+};
+
 use crate::Message;
 use crate::tool::Tool;
 
@@ -39,6 +51,34 @@ pub fn tools() -> Vec<Tool> {
         tool!(Move, message_id: "mb-cmd-mesh-move", message_id: "mb-cmd-mesh-move-description"),
         tool!(Rotate, message_id: "mb-cmd-mesh-rotate", message_id: "mb-cmd-mesh-rotate-description"),
         tool!(Scale, message_id: "mb-cmd-mesh-scale", message_id: "mb-cmd-mesh-scale-description"),
+        tool!(Dissolve, message_id: "mb-cmd-mesh-dissolve", message_id: "mb-cmd-mesh-dissolve-description"),
+        tool!(Collapse, message_id: "mb-cmd-mesh-collapse", message_id: "mb-cmd-mesh-collapse-description"),
+        tool!(Connect, message_id: "mb-cmd-mesh-connect", message_id: "mb-cmd-mesh-connect-description"),
+        tool!(SplitEdges, message_id: "mb-cmd-mesh-split-edges", message_id: "mb-cmd-mesh-split-edges-description"),
+        tool!(Poke, message_id: "mb-cmd-mesh-poke", message_id: "mb-cmd-mesh-poke-description"),
+        tool!(Triangulate, message_id: "mb-cmd-mesh-triangulate", message_id: "mb-cmd-mesh-triangulate-description"),
+        tool!(Quadrangulate, message_id: "mb-cmd-mesh-quadrangulate", message_id: "mb-cmd-mesh-quadrangulate-description"),
+        tool!(MergeNear, message_id: "mb-cmd-mesh-merge-near", message_id: "mb-cmd-mesh-merge-near-description"),
+        tool!(Separate, message_id: "mb-cmd-mesh-separate", message_id: "mb-cmd-mesh-separate-description"),
+        tool!(Rip, message_id: "mb-cmd-mesh-rip", message_id: "mb-cmd-mesh-rip-description"),
+        tool!(SpinEdge, message_id: "mb-cmd-mesh-spin-edge", message_id: "mb-cmd-mesh-spin-edge-description"),
+        tool!(ExtrudeEdges, message_id: "mb-cmd-mesh-extrude-edges", message_id: "mb-cmd-mesh-extrude-edges-description"),
+        tool!(Relax, message_id: "mb-cmd-mesh-relax", message_id: "mb-cmd-mesh-relax-description"),
+        tool!(Flatten, message_id: "mb-cmd-mesh-flatten", message_id: "mb-cmd-mesh-flatten-description"),
+        tool!(ToSphere, message_id: "mb-cmd-mesh-to-sphere", message_id: "mb-cmd-mesh-to-sphere-description"),
+        tool!(ShrinkFatten, message_id: "mb-cmd-mesh-shrink-fatten", message_id: "mb-cmd-mesh-shrink-fatten-description"),
+        tool!(Slide, message_id: "mb-cmd-mesh-slide", message_id: "mb-cmd-mesh-slide-description"),
+        tool!(Randomize, message_id: "mb-cmd-mesh-randomize", message_id: "mb-cmd-mesh-randomize-description"),
+        tool!(Align, message_id: "mb-cmd-mesh-align", message_id: "mb-cmd-mesh-align-description"),
+        tool!(Flip, message_id: "mb-cmd-mesh-flip", message_id: "mb-cmd-mesh-flip-description"),
+        tool!(MakeConsistent, message_id: "mb-cmd-mesh-make-consistent", message_id: "mb-cmd-mesh-make-consistent-description"),
+        tool!(Shade, message_id: "mb-cmd-mesh-shade", message_id: "mb-cmd-mesh-shade-description"),
+        tool!(MarkEdges, message_id: "mb-cmd-mesh-mark-edges", message_id: "mb-cmd-mesh-mark-edges-description"),
+        tool!(Mirror, message_id: "mb-cmd-mesh-mirror", message_id: "mb-cmd-mesh-mirror-description"),
+        tool!(Symmetrize, message_id: "mb-cmd-mesh-symmetrize", message_id: "mb-cmd-mesh-symmetrize-description"),
+        tool!(DuplicateFaces, message_id: "mb-cmd-mesh-duplicate-faces", message_id: "mb-cmd-mesh-duplicate-faces-description"),
+        tool!(Solidify, message_id: "mb-cmd-mesh-solidify", message_id: "mb-cmd-mesh-solidify-description"),
+        tool!(Clean, message_id: "mb-cmd-mesh-clean", message_id: "mb-cmd-mesh-clean-description"),
     ]
 }
 
@@ -62,6 +102,36 @@ pub fn setting_label(name: &str) -> Option<&'static str> {
         "levels" => Message { message_id: "mb-set-levels" },
         "pivot" => Message { message_id: "mb-set-pivot" },
         "translation" => Message { message_id: "mb-set-translation" },
+        "offset" => Message { message_id: "mb-set-offset" },
+        "height" => Message { message_id: "mb-set-height" },
+        "mode" => Message { message_id: "mb-set-mode" },
+        "sharp" => Message { message_id: "mb-set-sharp" },
+        "seam" => Message { message_id: "mb-set-seam" },
+        "crease" => Message { message_id: "mb-set-crease" },
+        "strength" => Message { message_id: "mb-set-strength" },
+        "iterations" => Message { message_id: "mb-set-iterations" },
+        "keep_border" => Message { message_id: "mb-set-keep-border" },
+        "plane" => Message { message_id: "mb-set-plane" },
+        "amount" => Message { message_id: "mb-set-amount" },
+        "seed" => Message { message_id: "mb-set-seed" },
+        "to" => Message { message_id: "mb-set-to" },
+        "position" => Message { message_id: "mb-set-position" },
+        "copy" => Message { message_id: "mb-set-copy" },
+        "weld" => Message { message_id: "mb-set-weld" },
+        "direction" => Message { message_id: "mb-set-direction" },
+        "thickness" => Message { message_id: "mb-set-thickness" },
+        "fit" => Message { message_id: "mb-set-fit" },
+        "x" => Message { message_id: "mb-set-x" },
+        "y" => Message { message_id: "mb-set-y" },
+        "z" => Message { message_id: "mb-set-z" },
+        "min" => Message { message_id: "mb-set-min" },
+        "middle" => Message { message_id: "mb-set-middle" },
+        "max" => Message { message_id: "mb-set-max" },
+        "auto" => Message { message_id: "mb-set-auto" },
+        "flat" => Message { message_id: "mb-set-flat" },
+        "smooth" => Message { message_id: "mb-set-smooth" },
+        "positive_to_negative" => Message { message_id: "mb-set-positive-to-negative" },
+        "negative_to_positive" => Message { message_id: "mb-set-negative-to-positive" },
         _ => return None,
     };
     Some(message.message_id)
