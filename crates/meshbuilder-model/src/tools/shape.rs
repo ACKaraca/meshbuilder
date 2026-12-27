@@ -418,7 +418,7 @@ pub struct Align {
     /// The axis.
     pub axis: Axis,
     /// Which coordinate of the vertices all of them take.
-    pub to: AlignTo,
+    pub align_to: AlignTo,
 }
 
 impl Operation for Align {
@@ -434,7 +434,7 @@ impl Operation for Align {
             .iter()
             .map(|p| p[axis])
             .fold(f64::NEG_INFINITY, f64::max);
-        let value = match self.to {
+        let value = match self.align_to {
             AlignTo::Min => low,
             AlignTo::Middle => low / 2.0 + high / 2.0,
             AlignTo::Max => high,
@@ -513,7 +513,7 @@ mod tests {
         }
         let level = Align {
             axis: Axis::Z,
-            to: AlignTo::Max,
+            align_to: AlignTo::Max,
         };
         for (_, p) in run(&level, &rough, &side).mesh.vertices() {
             assert!(

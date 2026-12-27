@@ -15,18 +15,15 @@ pub mod fill;
 pub mod inset;
 pub mod knife;
 pub mod loop_cut;
+pub mod normals;
 pub(crate) mod outline;
 pub mod place;
 pub mod remove;
+pub mod shape;
 pub mod slice;
 pub mod subdivide;
-pub mod uv;
-pub mod normals;
-pub mod place;
-pub mod remove;
-pub mod shape;
-pub mod subdivide;
 pub mod topology;
+pub mod uv;
 
 use std::collections::{BTreeSet, HashMap};
 

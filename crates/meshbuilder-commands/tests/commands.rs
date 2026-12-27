@@ -880,6 +880,8 @@ fn a_gltf_file_reads_its_buffer_from_its_own_folder_only() {
             ),
         }
     }
+}
+
 /// The mesh operations that need no more than a box, and two that need a damaged one.
 fn mesh_cases(env: &mut Env) -> Vec<(&'static str, Value)> {
     let mut boxed = |x: i32| {
