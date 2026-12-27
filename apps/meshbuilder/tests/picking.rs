@@ -14,7 +14,7 @@ use arc_command::{FixedClock, Invocation, Permission, Session, Surface};
 use arc_doc::package::LockOwner;
 use arc_ui::egui::{self, accesskit};
 use meshbuilder_commands::mesh::{EXTRUDE, FACES};
-use meshbuilder_commands::object::CREATE;
+use meshbuilder_commands::object::{CREATE, SCALE_OBJECTS};
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use serde_json::json;
 
@@ -358,6 +358,97 @@ fn a_rectangle_picks_components_and_a_selected_object_is_dragged() {
     // Nothing is picked any more: Delete does not fall back to the object.
     window.tool("Edit", "Delete");
     assert_eq!(window.faces(), 3);
+    drop(window);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Presses and releases `key`.
+fn key(window: &mut Window, key: egui::Key) {
+    for pressed in [true, false] {
+        window.frame(vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+    window.frame(Vec::new());
+}
+
+#[test]
+fn a_knife_and_a_slice_are_drawn_in_the_view() {
+    let (mut window, dir) = window("cut");
+    // The first view shows many meters.
+    let tab = window.app.active().unwrap();
+    let snapshot = window.app.tab(tab).unwrap().document().snapshot();
+    let mut objects = snapshot
+        .iter_type(meshbuilder_model::scene::OBJECT)
+        .unwrap();
+    let id = objects.next().unwrap().1.id.to_string();
+    let grow = json!({"objects": [id], "factors": [12, 14, 10]});
+    let session = Session::new(Surface::Automation, [Permission::Edit, Permission::Read]);
+    let grow = Invocation::new(SCALE_OBJECTS, grow);
+    window.app.invoke(tab, &session, grow).unwrap();
+    let middle = window.place("\u{2068}\u{2069} viewport");
+    window.tool("Display", "Zoom Extents");
+    let at = |x: f32, y: f32| middle + egui::vec2(x, y);
+    // A picked face selects its object.
+    window.press("Faces");
+    window.click(middle);
+    window.press("Objects");
+
+    // Backspace takes the last click back, Enter without a click leaves the mesh alone.
+    window.answer("meshbuilder.mesh.knife");
+    window.click(middle);
+    window.click(at(30.0, 0.0));
+    let count = |w: &mut Window| {
+        w.frame(Vec::new());
+        w.texts.iter().filter(|(t, _)| t == "\u{25cf}").count()
+    };
+    // Both clicks and the pointer.
+    assert_eq!(count(&mut window), 3);
+    key(&mut window, egui::Key::Backspace);
+    assert_eq!(count(&mut window), 2);
+    key(&mut window, egui::Key::Backspace);
+    key(&mut window, egui::Key::Enter);
+    assert_eq!(window.faces(), 6);
+
+    // Three points in one face are a cut; Escape would drop it, Enter takes it.
+    for end in [egui::Key::Escape, egui::Key::Enter] {
+        window.answer("meshbuilder.mesh.knife");
+        for to in [
+            at(-20.0, 0.0),
+            at(20.0, 10.0),
+            at(0.0, -20.0),
+            at(-20.0, 0.0),
+        ] {
+            window.click(to);
+        }
+        assert_eq!(window.faces(), 6);
+        key(&mut window, end);
+    }
+    let cut = window.faces();
+    assert!(cut > 6);
+
+    // The slice shows while it is drawn, and its second click takes it.
+    window.answer("meshbuilder.mesh.slice");
+    window.click(at(-300.0, 5.0));
+    window.frame(vec![egui::Event::PointerMoved(at(300.0, 15.0))]);
+    window.frame(Vec::new());
+    assert_eq!(window.faces(), cut);
+    window.click(at(300.0, 15.0));
+    let sliced = window.faces();
+    assert!(sliced > cut);
+    // Its settings can still be changed: only one side stays.
+    let whole = window.mesh().vertices().len();
+    let list = window.text("Both sides");
+    window.click(list);
+    window.frame(Vec::new());
+    let front = window.texts.iter().rfind(|(t, _)| t == "Front");
+    let front = front.unwrap().1;
+    window.click(front);
+    assert!(window.mesh().vertices().len() < whole);
     drop(window);
     let _ = std::fs::remove_dir_all(&dir);
 }

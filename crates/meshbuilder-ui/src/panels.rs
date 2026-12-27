@@ -443,7 +443,11 @@ fn settings_of(
 
 impl Panel for PropertiesPanel {
     fn show(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
-        self.live.set_text_focus(ui.ctx().text_edit_focused());
+        let writes = ui.ctx().text_edit_focused();
+        self.live.set_text_focus(writes);
+        if !writes && ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
+            self.live.ask(Request::Back);
+        }
         let (Some(view), Some(tab)) = (cx.view.as_deref(), cx.tab) else {
             return;
         };

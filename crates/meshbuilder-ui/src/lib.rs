@@ -5,6 +5,7 @@
 //! [`picture`] draws pictures of a document without a window, for the application and the CLI.
 
 mod brush;
+mod cutting;
 pub mod error;
 mod focus;
 pub mod form;

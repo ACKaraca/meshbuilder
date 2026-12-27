@@ -21,6 +21,7 @@ use meshbuilder_model::operation::{Drag, Selection, Takes};
 use meshbuilder_model::scene::{self, SceneObject};
 use serde_json::{Map, Value, json};
 
+use crate::cutting;
 use crate::error::codes;
 use crate::focus::{Focus, WORLD, mesh_of, of_components, of_objects, users};
 use crate::gizmo::{Handle, Verb};
@@ -139,8 +140,8 @@ impl MeshInteraction {
             return Ok(());
         };
         let given = !params.is_empty();
-        let session = self.mesh_session(cx, &tool, None, params)?;
-        if given || tool.drag.is_none() {
+        let mut session = self.mesh_session(cx, &tool, None, params)?;
+        if given || (!session.start_line() && tool.drag.is_none()) {
             return self.finish(cx, session).map_err(|(e, _)| e);
         }
         self.follow_from_here(session, over_view);
@@ -170,13 +171,14 @@ impl MeshInteraction {
             (_, [one]) => *one,
             _ => return Err(Error::new(codes::NO_OBJECT)),
         };
+        let draws = params.is_empty() && cutting::draws(&tool.command);
         let picked = if self.mode == Mode::Object {
             Selection::default()
         } else {
             self.picked.clone()
         };
         // In a component mode a command never falls back to the whole mesh by accident.
-        if picked.is_empty() && !(tool.whole && self.mode == Mode::Object) {
+        if picked.is_empty() && !(tool.whole && (self.mode == Mode::Object || draws)) {
             let (mode, code) = match tool.takes {
                 Takes::Faces => (Mode::Face, codes::NO_FACES),
                 Takes::Edges => (Mode::Edge, codes::NO_EDGES),
@@ -190,6 +192,11 @@ impl MeshInteraction {
         let scene_object = SceneObject::of(&snapshot, object)?;
         let (Some(mesh), Some(base)) = (scene_object.mesh, mesh_of(&snapshot, object)) else {
             return Err(Error::new(codes::NO_OBJECT));
+        };
+        let picked = if draws {
+            cutting::scope(&tool.command, &base, &picked)
+        } else {
+            picked
         };
         let frame = self.live.frame();
         let world = world_matrix_at(&snapshot, object, f64::from(frame))?;
@@ -402,7 +409,11 @@ impl MeshInteraction {
     /// The name and the schema of the settings of `session`.
     fn described(&self, session: &Session) -> (String, Value) {
         match &session.subject {
-            Subject::Mesh { tool, .. } => (tool.label.to_owned(), tool.settings.clone()),
+            Subject::Mesh { tool, .. } => {
+                let mut schema = tool.settings.clone();
+                cutting::hide_points(&tool.command, &mut schema);
+                (tool.label.to_owned(), schema)
+            }
             Subject::Objects { .. } => {
                 let spec = self.registry.get(session.command());
                 spec.map_or_else(Default::default, |s| {
@@ -515,6 +526,10 @@ impl MeshInteraction {
                 Ok(())
             }
             Request::Commit => self.commit(cx),
+            Request::Back => {
+                self.draw_back();
+                Ok(())
+            }
             Request::Set(name, value) => {
                 if let Some(sculpting) = &mut self.sculpting {
                     return sculpting.set(name, value);

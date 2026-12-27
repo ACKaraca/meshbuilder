@@ -4,7 +4,7 @@
 //! one on the screen within [`APERTURE`] pixels that no face hides. Every object of the scene
 //! hides what is behind it.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use arc_base::math::{Point3, Vector3};
 use arc_base::{Limits, ObjectId, Result};
@@ -20,7 +20,7 @@ pub const APERTURE: f64 = 8.0;
 
 /// The part of the distance to a point by which a face may lie in front of it without hiding it:
 /// the faces around a vertex pass through it.
-const TOUCH: f64 = 1.0e-6;
+pub(crate) const TOUCH: f64 = 1.0e-6;
 
 /// What a click in the viewport picks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -116,6 +116,8 @@ pub(crate) struct Placed {
     pub(crate) points: Vec<Point3>,
     /// The placement turns the faces inside out.
     pub(crate) mirrored: bool,
+    /// The edges of the mesh, listed when they are first asked for.
+    pub(crate) edges: OnceLock<Vec<[u32; 2]>>,
 }
 
 impl Placed {
@@ -242,6 +244,7 @@ fn place(
         mirrored: matrix.is_mirrored(),
         points: points.collect(),
         mesh,
+        edges: OnceLock::new(),
     };
     Ok(Some((placed, triangles)))
 }
@@ -261,7 +264,11 @@ pub(crate) fn nearest(a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
 
 /// The components of `placed` near the pointer: the distance on the screen, the place in the
 /// scene and the component.
-fn near(pointer: &Pointer, placed: &Placed, mode: Mode) -> Vec<(f64, Point3, Component)> {
+pub(crate) fn near(
+    pointer: &Pointer,
+    placed: &Placed,
+    mode: Mode,
+) -> Vec<(f64, Point3, Component)> {
     let Some(cursor) = pointer.on_screen(&pointer.at) else {
         return Vec::new();
     };
@@ -303,10 +310,10 @@ fn near(pointer: &Pointer, placed: &Placed, mode: Mode) -> Vec<(f64, Point3, Com
             })
             .collect(),
         Mode::Edge => placed
-            .mesh
-            .edges()
-            .all
-            .into_iter()
+            .edges
+            .get_or_init(|| placed.mesh.edges().all)
+            .iter()
+            .copied()
             .filter_map(edge)
             .collect(),
         Mode::Object | Mode::Face => Vec::new(),
