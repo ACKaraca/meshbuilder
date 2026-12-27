@@ -18,3 +18,4 @@ mb-io-import-mesh = Import mesh
 mb-io-import-mesh-description = Creates objects from an OBJ, STL, PLY or glTF file and reports what was changed or left out.
 mb-io-attributes-not-written = The materials and texture coordinates of { $name } cannot be held by this format.
 mb-io-modifier-skipped = { $count } modifiers of { $name } could not be used and were left out.
+mb-io-animation-not-written = The file has no place for { $count } animated values of { $name }.

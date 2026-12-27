@@ -1,7 +1,10 @@
 //! `meshbuilder-cli`: the shared headless subcommands of the Arc suite
 //! ([`arc_command::headless`]: `commands`, `describe`, `validate-params`, `run`, `play`, `batch`,
 //! `inspect`, `validate`, `serve`, `mcp`) over the MeshBuilder types and commands. The working
-//! file is a document package with the extension `meshb`; every error becomes an exit code.
+//! file is a document package with the extension `meshb`; every error becomes an exit code. The
+//! product adds `render` and `render-sequence` ([`render`]).
+
+mod render;
 
 use std::ffi::OsString;
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -57,13 +60,26 @@ fn main() -> ExitCode {
         time_unix_ms: SystemClock.now_unix_millis(),
     };
     let exit = match meshbuilder_commands::product(Arc::new(SystemClock), owner) {
-        Ok(product) => headless::run(
-            arguments(),
-            &product,
-            io::stdin().lock(),
-            io::stdout(),
-            io::stderr(),
-        ),
+        Ok(product) => {
+            let mut arguments = arguments();
+            let first = arguments.first().and_then(|a| a.to_str());
+            match first.and_then(render::Kind::of) {
+                Some(kind) => {
+                    arguments.remove(0);
+                    match render::run(kind, arguments, &product, &mut io::stdout()) {
+                        Ok(()) => Exit::Success,
+                        Err(error) => headless::report_error(error, &mut io::stderr()),
+                    }
+                }
+                None => headless::run(
+                    arguments,
+                    &product,
+                    io::stdin().lock(),
+                    io::stdout(),
+                    io::stderr(),
+                ),
+            }
+        }
         Err(error) => {
             let _ = writeln!(io::stderr(), "{{\"error\":\"{}\"}}", error.code());
             Exit::Internal

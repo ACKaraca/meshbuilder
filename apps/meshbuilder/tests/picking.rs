@@ -83,16 +83,17 @@ impl Window {
         self.texts.iter().find(|(t, _)| t == text).unwrap().1
     }
 
-    /// The middle of the first control whose name starts with `name`.
+    /// The middle of the control named `name`, else of the first whose name starts with it.
     fn place(&mut self, name: &str) -> egui::Pos2 {
         let nodes = self.frame(Vec::new());
         let unnamed = nodes
             .iter()
             .filter(|n| n.role() == accesskit::Role::Button && n.label().is_none_or(str::is_empty));
         assert_eq!(unnamed.count(), 0, "every button has a name");
-        let node = nodes
-            .iter()
-            .find(|n| n.label().is_some_and(|l| l.starts_with(name)));
+        let node = nodes.iter().find(|n| n.label() == Some(name)).or_else(|| {
+            let begins = |n: &&accesskit::Node| n.label().is_some_and(|l| l.starts_with(name));
+            nodes.iter().find(begins)
+        });
         let bounds = node.unwrap().bounds().unwrap();
         #[allow(clippy::cast_possible_truncation, reason = "a screen position")]
         egui::pos2(

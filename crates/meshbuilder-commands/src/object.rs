@@ -233,7 +233,12 @@ pub struct Transform {
 }
 
 /// Writes the placement fields of `id` that differ from `from`.
-fn write_placement(txn: &mut Txn, id: ObjectId, from: &Placement, to: &Placement) -> Result<()> {
+pub(crate) fn write_placement(
+    txn: &mut Txn,
+    id: ObjectId,
+    from: &Placement,
+    to: &Placement,
+) -> Result<()> {
     let fields = OBJECT_FIELDS.iter().skip(1);
     let values = placement_values(from).into_iter().zip(placement_values(to));
     for (field, (old, new)) in fields.zip(values) {
@@ -313,7 +318,7 @@ pub(crate) fn place_below(
 }
 
 /// Names `id` `wanted`, with a number when a sibling has the name.
-fn rename(txn: &mut Txn, id: ObjectId, wanted: &str) -> Result<()> {
+pub(crate) fn rename(txn: &mut Txn, id: ObjectId, wanted: &str) -> Result<()> {
     let snapshot = txn.snapshot();
     let parent = snapshot.get(snapshot.resolve(id)?)?.header.owner;
     let name = scene::free_name(snapshot, parent, wanted, Some(id))?;
@@ -394,7 +399,13 @@ fn set_field(ctx: &mut Context<'_>, p: SetField) -> Result<Changed> {
                 Error::new(codes::FIELD_NOT_EDITABLE).with_arg("field", p.field.as_str())
             })?;
         match field_value(ctx, &p.field, value_type, &p.value)? {
-            Value::String(name) => rename(ctx.txn()?, *id, &name)?,
+            Value::String(name) if p.field == "name" => rename(ctx.txn()?, *id, &name)?,
+            // The other texts are settings with commands of their own.
+            Value::String(_) => {
+                return Err(
+                    Error::new(codes::FIELD_NOT_EDITABLE).with_arg("field", p.field.as_str())
+                );
+            }
             value => ctx
                 .txn()?
                 .modify(*id, FieldPath::new(p.field.as_str()), Some(value))?,
@@ -416,7 +427,7 @@ pub struct MoveObjects {
 }
 
 /// The objects a command works on without those below another one of them.
-fn top_targets(ctx: &mut Context<'_>, named: &[IdParam]) -> Result<Vec<ObjectId>> {
+pub(crate) fn top_targets(ctx: &mut Context<'_>, named: &[IdParam]) -> Result<Vec<ObjectId>> {
     let ids = targets(ctx, named)?;
     let snapshot = ctx.txn()?.snapshot();
     let mut top = Vec::with_capacity(ids.len());

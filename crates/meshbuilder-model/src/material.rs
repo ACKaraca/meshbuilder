@@ -8,6 +8,7 @@ use arc_doc::{Snapshot, Value};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::animation::MAX_FRAME;
 use crate::error::codes;
 use crate::scene::{self, MATERIAL, SETTINGS};
 
@@ -98,6 +99,9 @@ pub fn materials(snapshot: &Snapshot) -> Result<BTreeMap<ObjectId, Material>> {
         .collect()
 }
 
+/// The largest side of a picture in pixels.
+pub const MAX_SIDE: u32 = 8192;
+
 /// The settings of the scene.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -111,6 +115,16 @@ pub struct SceneSettings {
     pub rate: u32,
     /// The object whose camera takes the pictures.
     pub camera: Option<String>,
+    /// The width of a picture in pixels.
+    #[schemars(range(min = 1, max = 8192))]
+    pub width: u32,
+    /// The height of a picture in pixels.
+    #[schemars(range(min = 1, max = 8192))]
+    pub height: u32,
+    /// The color behind the objects.
+    pub background: [f64; 3],
+    /// Whether a picture is transparent where no object is.
+    pub transparent: bool,
 }
 
 impl Default for SceneSettings {
@@ -120,6 +134,10 @@ impl Default for SceneSettings {
             end: 100,
             rate: 25,
             camera: None,
+            width: 1920,
+            height: 1080,
+            background: [0.22, 0.24, 0.27],
+            transparent: false,
         }
     }
 }
@@ -135,8 +153,23 @@ impl SceneSettings {
             return Err(Error::new(codes::WRONG_TYPE));
         };
         let settings: Self = scene::from_text(text)?;
-        if settings.start > settings.end || !(1..=240).contains(&settings.rate) {
-            return Err(Error::new(codes::SETTING_RANGE).with_arg("field", "settings"));
+        let sides = [settings.width, settings.height];
+        let frames = -MAX_FRAME..=MAX_FRAME;
+        let inside = [
+            ("start", frames.contains(&settings.start)),
+            (
+                "end",
+                frames.contains(&settings.end) && settings.start <= settings.end,
+            ),
+            ("rate", (1..=240).contains(&settings.rate)),
+            ("width", sides.iter().all(|s| (1..=MAX_SIDE).contains(s))),
+            (
+                "background",
+                settings.background.iter().all(|c| (0.0..=1.0).contains(c)),
+            ),
+        ];
+        if let Some((field, _)) = inside.into_iter().find(|(_, inside)| !inside) {
+            return Err(Error::new(codes::SETTING_RANGE).with_arg("field", field));
         }
         Ok(settings)
     }

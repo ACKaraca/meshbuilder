@@ -83,6 +83,18 @@ pub mod codes {
         category: Category::LimitExceeded,
         message_id: "mb-cmd-too-many-parts",
     };
+    /// No object has a key at the wanted frames.
+    pub const NO_KEYS: ErrorCode = ErrorCode {
+        code: "mb.cmd.no_keys",
+        category: Category::NotFound,
+        message_id: "mb-cmd-no-keys",
+    };
+    /// The object has no path to follow.
+    pub const NO_PATH: ErrorCode = ErrorCode {
+        code: "mb.cmd.no_path",
+        category: Category::InvalidInput,
+        message_id: "mb-cmd-no-path",
+    };
 
     /// Every code of this crate.
     pub const ALL: &[ErrorCode] = &[
@@ -99,6 +111,8 @@ pub mod codes {
         NO_OTHER_OBJECT,
         ONE_PART,
         TOO_MANY_PARTS,
+        NO_KEYS,
+        NO_PATH,
     ];
 }
 

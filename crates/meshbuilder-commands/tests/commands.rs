@@ -5,13 +5,14 @@
 
 mod common;
 
-
 use arc_base::math::Point3;
 use arc_base::{Limits, ObjectId};
 use arc_command::UndoBehavior;
 use arc_doc::compare;
 use common::{Env, id};
+use meshbuilder_commands::animation;
 use meshbuilder_commands::combine::{BOOLEAN, JOIN, SEPARATE};
+use meshbuilder_commands::material as material_commands;
 use meshbuilder_commands::mesh::{
     DELETE_COMPONENTS, EXTRUDE, FACES, INSET, LOOP, MERGE, MOVE, ROTATE, SCALE, SUBDIVIDE,
 };
@@ -22,6 +23,7 @@ use meshbuilder_commands::object::{
     CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, PARENT, ROTATE_OBJECTS, SCALE_OBJECTS, SET,
     SET_FIELD, TRANSFORM,
 };
+use meshbuilder_commands::scene as scene_commands;
 use meshbuilder_commands::sculpt::SCULPT;
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::material;
@@ -76,11 +78,88 @@ fn undo_and_redo_restore_every_command_exactly() {
     let open = env.run(CREATE, json!({"shape": "box", "position": [6, 0, 0]}));
     let lid = top(&mut env, &open["id"]);
     env.run(DELETE_COMPONENTS, json!({"id": open["id"], "faces": [lid]}));
+    // A material in use, a camera, and an object with keys.
+    let red = env.run(material_commands::CREATE, json!({"name": "Red"}));
+    env.run(
+        material_commands::ASSIGN,
+        json!({"material": red["id"], "objects": [d["id"]]}),
+    );
+    let camera = env.run(scene_commands::CREATE_CAMERA, json!({}));
+    for frame in [1, 20] {
+        env.run(
+            animation::SET_KEY,
+            json!({"objects": [d["id"]], "frame": frame}),
+        );
+    }
     let cases = [
         ("meshbuilder.mesh.project_uv", json!({"id": d["id"]})),
         ("meshbuilder.mesh.unwrap", json!({"id": d["id"]})),
         ("meshbuilder.mesh.transform_uv", json!({"id": d["id"]})),
         ("meshbuilder.mesh.pack_uv", json!({"id": d["id"]})),
+        (
+            material_commands::CREATE,
+            json!({"settings": {"opacity": 0.5}}),
+        ),
+        (
+            material_commands::SET,
+            json!({"id": red["id"], "settings": {"color": [1, 0, 0]}}),
+        ),
+        (
+            material_commands::RENAME,
+            json!({"id": red["id"], "name": "Blue"}),
+        ),
+        (material_commands::DUPLICATE, json!({"id": red["id"]})),
+        (material_commands::DELETE, json!({"id": red["id"]})),
+        (
+            material_commands::ASSIGN,
+            json!({"material": red["id"], "id": a["id"], "faces": [face]}),
+        ),
+        (
+            scene_commands::CREATE_CAMERA,
+            json!({"target": [1, 1, 1], "settings": {"kind": "parallel"}}),
+        ),
+        (
+            scene_commands::SET_CAMERA,
+            json!({"id": camera["id"], "settings": {"fov": "20 deg"}, "target": [1, 0, 0]}),
+        ),
+        (
+            scene_commands::SET_SCENE,
+            json!({"settings": {"end": 50, "width": 640}}),
+        ),
+        (scene_commands::CREATE_EMPTY, json!({"position": [1, 0, 0]})),
+        (
+            scene_commands::GROUP,
+            json!({"objects": [a["id"], c["id"]]}),
+        ),
+        (
+            animation::SET_KEY,
+            json!({"objects": [a["id"], d["id"]], "frame": 10}),
+        ),
+        (
+            animation::KEY_VALUE,
+            json!({"id": d["id"], "channel": "rotation_z", "frame": 20, "value": "720 deg"}),
+        ),
+        (
+            animation::MOVE_KEYS,
+            json!({"objects": [d["id"]], "frames": [20], "by": 5, "copy": true}),
+        ),
+        (
+            animation::DELETE_KEYS,
+            json!({"objects": [d["id"]], "channels": ["scale"]}),
+        ),
+        (animation::CLEAR, json!({"objects": [d["id"]]})),
+        (
+            animation::SET_INTERPOLATION,
+            json!({"objects": [d["id"]], "interpolation": "linear", "extrapolation": "repeat"}),
+        ),
+        (
+            animation::ORBIT,
+            json!({"id": camera["id"], "start": 1, "end": 5}),
+        ),
+        (
+            animation::FOLLOW_PATH,
+            json!({"id": d["id"], "path": [[0, 0, 0], [1, 0, 0]], "start": 1, "end": 5}),
+        ),
         (IMPORT_MESH, json!({"path": file})),
         (CREATE, json!({"shape": "cylinder"})),
         (SET, json!({"id": a["id"], "settings": {"width": "3 m"}})),

@@ -51,3 +51,4 @@ mb-model-spin-unavailable = Başka bir kenarı paylaşabilecek iki yüzün aras�
 mb-model-connect-unavailable = Aynı yüzde, henüz bir kenarla bağlı olmayan iki veya daha çok nokta seçin.
 mb-model-slide-unavailable = Yanında yüz bulunan, bir sıra veya döngü oluşturan kenarlar seçin.
 mb-model-brush-invalid = Fırça ayarı { $setting } geçerli aralığın dışında.
+mb-model-no-camera = Önce bir kamera seçin.

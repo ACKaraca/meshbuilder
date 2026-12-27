@@ -303,6 +303,12 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "mb-model-brush-invalid",
     };
+    /// The object is no camera.
+    pub const NO_CAMERA: ErrorCode = ErrorCode {
+        code: "mb.model.no_camera",
+        category: Category::InvalidInput,
+        message_id: "mb-model-no-camera",
+    };
 
     /// Every code of this crate.
     pub const ALL: &[ErrorCode] = &[
@@ -355,6 +361,7 @@ pub mod codes {
         CONNECT_UNAVAILABLE,
         SLIDE_UNAVAILABLE,
         BRUSH_INVALID,
+        NO_CAMERA,
     ];
 }
 

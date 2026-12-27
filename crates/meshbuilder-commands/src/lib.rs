@@ -6,18 +6,20 @@
 
 use std::sync::Arc;
 
-use arc_base::{Dimension, ObjectId, Quantity, Result};
+use arc_base::{Dimension, Error, ObjectId, Quantity, Result};
 use arc_command::headless::Product;
 use arc_command::{Clock, CommandSpec, Permission, QuantityParam, Registry, UndoBehavior};
 use arc_doc::graph::Evaluators;
 use arc_doc::package::LockOwner;
 use meshbuilder_model::operation::parse_quantity;
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 
 /// Registers an undoable command with its name, its description and an example.
 macro_rules! command {
-    ($registry:ident, $id:expr, message_id: $label:literal, message_id: $description:literal, $run:expr, $example:tt) => {
+    ($registry:expr, $id:expr, message_id: $label:literal, message_id: $description:literal, $run:expr, $example:tt) => {
         crate::edit(
             $registry,
             arc_command::CommandSpec::new(
@@ -32,13 +34,21 @@ macro_rules! command {
             .with_example(serde_json::json!($example)),
         )
     };
+    ($registry:expr, $id:expr, $run:expr, $example:tt,
+     message_id: $label:literal, message_id: $description:literal) => {
+        crate::command!($registry, $id, message_id: $label, message_id: $description, $run, $example)
+    };
 }
+pub(crate) use command;
 
+pub mod animation;
 pub mod combine;
 pub mod error;
+pub mod material;
 pub mod mesh;
 pub mod modifier;
 pub mod object;
+pub mod scene;
 pub mod sculpt;
 pub mod shapes;
 pub mod tool;
@@ -64,6 +74,36 @@ pub(crate) fn edit(registry: &mut Registry, spec: CommandSpec) -> Result<()> {
         spec.with_undo(UndoBehavior::Undoable)
             .with_permissions([Permission::Edit]),
     )
+}
+
+/// `current` with the settings in `changes`; the others stay.
+///
+/// # Errors
+/// `mb.cmd.field_not_editable` for a setting there is not and `mb.cmd.field_value` for a value
+/// of another kind.
+pub(crate) fn patched<T: Serialize + DeserializeOwned>(
+    current: &T,
+    changes: Map<String, Value>,
+) -> Result<T> {
+    let mut settings = serde_json::to_value(current).unwrap_or_default();
+    let mut names = Vec::with_capacity(changes.len());
+    for (name, value) in changes {
+        let slot = settings.get_mut(&name).ok_or_else(|| {
+            Error::new(error::codes::FIELD_NOT_EDITABLE).with_arg("field", name.as_str())
+        })?;
+        *slot = value;
+        names.push(name);
+    }
+    serde_json::from_value(settings).map_err(|e| {
+        Error::new(error::codes::FIELD_VALUE)
+            .with_arg("field", names.join(", "))
+            .with_source(e)
+    })
+}
+
+/// The schema of some settings, of which any can be left out.
+pub(crate) fn settings_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({"type": "object", "additionalProperties": true})
 }
 
 /// The value of `param` in `dimension`. A number without a unit is in meters or radians, also in
@@ -93,7 +133,7 @@ pub(crate) fn targets(
     ids.sort_unstable();
     ids.dedup();
     if ids.is_empty() {
-        return Err(arc_base::Error::new(error::codes::NO_OBJECTS));
+        return Err(Error::new(error::codes::NO_OBJECTS));
     }
     Ok(ids)
 }
@@ -109,6 +149,9 @@ pub fn registry() -> Result<Registry> {
     modifier::register(&mut registry)?;
     combine::register(&mut registry)?;
     sculpt::register(&mut registry)?;
+    material::register(&mut registry)?;
+    scene::register(&mut registry)?;
+    animation::register(&mut registry)?;
     meshbuilder_io::register(&mut registry)?;
     Ok(registry)
 }

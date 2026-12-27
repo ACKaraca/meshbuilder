@@ -50,3 +50,4 @@ mb-model-spin-unavailable = Pick an edge between two faces that can share anothe
 mb-model-connect-unavailable = Pick two or more vertices of one face that no edge joins yet.
 mb-model-slide-unavailable = Pick edges in a line or a loop that have faces beside them.
 mb-model-brush-invalid = The brush setting { $setting } is out of its range.
+mb-model-no-camera = Pick a camera first.

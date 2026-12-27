@@ -153,10 +153,10 @@ const SELECT: &[Tools] = tools![
 const UV: &[Tools] = tools![
     message_id: "mb-app-group-uv" => [
         "meshbuilder.mesh.unwrap", "!uv-unwrap";
-        "meshbuilder.mesh.project_uv kind=box", "uv-box", message_id: "mb-app-tool-uv-box";
-        "meshbuilder.mesh.project_uv kind=cylinder", "uv-cylinder", message_id: "mb-app-tool-uv-cylinder";
-        "meshbuilder.mesh.project_uv kind=sphere", "uv-sphere", message_id: "mb-app-tool-uv-sphere";
-        "meshbuilder.mesh.project_uv kind=planar", "uv-planar", message_id: "mb-app-tool-uv-planar";
+        "meshbuilder.mesh.project_uv method=box", "uv-box", message_id: "mb-app-tool-uv-box";
+        "meshbuilder.mesh.project_uv method=cylinder", "uv-cylinder", message_id: "mb-app-tool-uv-cylinder";
+        "meshbuilder.mesh.project_uv method=sphere", "uv-sphere", message_id: "mb-app-tool-uv-sphere";
+        "meshbuilder.mesh.project_uv method=planar", "uv-planar", message_id: "mb-app-tool-uv-planar";
         "meshbuilder.mesh.transform_uv", "uv-transform";
         "meshbuilder.mesh.pack_uv", "uv-pack";
     ]

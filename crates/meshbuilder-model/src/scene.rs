@@ -15,8 +15,10 @@ use arc_doc::{
     TypeKey, TypeRegistry, Value, ValueType,
 };
 
+use crate::animation::Animation;
 use crate::attributes::{self, Attributes};
 use crate::cache;
+use crate::camera::Camera;
 use crate::error::codes;
 use crate::generator::Generator;
 use crate::material::{Material, SceneSettings};
@@ -313,6 +315,8 @@ fn check_object(values: &[Option<Value>]) -> Vec<Finding> {
         if smallest < Tolerance::DEFAULT.linear {
             return Err(Error::new(codes::SCALE_ZERO));
         }
+        Camera::of(&object)?;
+        Animation::of(&object)?;
         Ok(())
     }))
 }
