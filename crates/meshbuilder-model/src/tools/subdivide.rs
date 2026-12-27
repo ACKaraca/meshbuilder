@@ -56,7 +56,7 @@ impl Operation for Subdivide {
 /// The point in which the parts of a face meet: the average of the corners, or the center of the
 /// area where a concave face does not surround the first; `None` when neither can be joined to
 /// every side.
-fn center(mesh: &PolyMesh, corners: &[u32]) -> Option<Point3> {
+pub(crate) fn center(mesh: &PolyMesh, corners: &[u32]) -> Option<Point3> {
     let points = mesh.corner_positions(corners);
     let average = middle(&points);
     let Some(up) = newell(&points) else {
@@ -85,7 +85,7 @@ fn center(mesh: &PolyMesh, corners: &[u32]) -> Option<Point3> {
 }
 
 /// Cuts the picked faces that have no usable middle into triangles, which have one.
-fn triangulate(out: &mut Changed, operation: u128, limits: &Limits) -> Result<()> {
+pub(crate) fn triangulate(out: &mut Changed, operation: u128, limits: &Limits) -> Result<()> {
     let mesh = &out.mesh;
     let mut faces = faces_or_all(mesh, &out.picked);
     let corners = |f: usize| mesh.faces().get(f).map(|(_, corners)| corners);

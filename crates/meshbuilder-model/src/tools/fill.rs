@@ -8,7 +8,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::outline::{check_room, check_shared, direction, fans, loops};
-use crate::edit::{Edit, Links, middle};
+use super::subdivide::center;
+use crate::edit::{Edit, Links};
 use crate::error::codes;
 use crate::identity::{ComponentId, Inputs};
 use crate::mesh::{PolyMesh, newell, sides};
@@ -27,7 +28,8 @@ pub enum FillKind {
     Face,
     /// Triangles around a new vertex in the middle.
     Fan,
-    /// Rows of quadrilaterals between four sides; the number of edges has to be even.
+    /// Rows of quadrilaterals between four sides. A hole with an odd number of edges cannot have
+    /// them and gets triangles, one with three edges a face.
     Grid,
 }
 
@@ -129,13 +131,19 @@ impl Fill {
     ) -> Result<Vec<ComponentId>> {
         let ids: Vec<ComponentId> = ring.iter().map(|v| edit.vertex_id(*v)).collect();
         let points: Vec<Point3> = ring.iter().map(|v| edit.position(*v)).collect();
-        let rings = match self.kind {
-            FillKind::Face => vec![ring.to_vec()],
-            FillKind::Fan => {
-                let center = edit.vertex(Inputs::Set(&ids), 0, middle(&points))?;
+        let kind = match self.kind {
+            FillKind::Grid if ring.len() == 3 => FillKind::Face,
+            FillKind::Grid if ring.len() % 2 == 1 => FillKind::Fan,
+            kind => kind,
+        };
+        let rings = match (kind, center(edit.source(), ring)) {
+            (FillKind::Grid, _) => grid(edit, ring, &ids, &points, limits)?,
+            (FillKind::Fan, Some(center)) => {
+                let center = edit.vertex(Inputs::Set(&ids), 0, center)?;
                 sides(ring).map(|[a, b]| vec![a, b, center]).collect()
             }
-            FillKind::Grid => grid(edit, ring, &ids, &points, limits)?,
+            // From no point inside could a fan reach every side of this hole.
+            (FillKind::Fan | FillKind::Face, _) => vec![ring.to_vec()],
         };
         (0..)
             .zip(rings)
@@ -144,7 +152,7 @@ impl Fill {
     }
 }
 
-/// The quadrilaterals of a grid over `ring`: opposite sides have as many edges, and every
+/// The quadrilaterals of a grid over `ring`, which has an even number of vertices: opposite sides have as many edges, and every
 /// point inside follows from the four sides (a Coons patch).
 fn grid(
     edit: &mut Edit<'_>,
@@ -154,9 +162,6 @@ fn grid(
     limits: &Limits,
 ) -> Result<Vec<Vec<u32>>> {
     let n = ring.len();
-    if n < 4 || n % 2 == 1 {
-        return Err(Error::new(codes::FILL_GRID));
-    }
     let (start, wide) = corners(points);
     let high = n / 2 - wide;
     check_room((wide * high) as u64, limits)?;
@@ -329,7 +334,16 @@ mod tests {
         let odd = three.mesh(1, &LIMITS).unwrap();
         let end = Selection::of_faces([facing(&odd, [0.0, 0.0, 1.0])]);
         let odd = run(&Delete {}, &odd, &end).mesh;
-        let code = refused(&with(FillKind::Grid), &odd, &Selection::default());
-        assert_eq!(code, "mb.model.fill_grid");
+        let out = run(&with(FillKind::Grid), &odd, &Selection::default());
+        assert_eq!(counts(&out.mesh), (11, 6 + 5, 0));
+        // A corner of a box cut open: a triangle.
+        let cube = cube();
+        let cut = crate::tools::bevel::BevelVertices::default();
+        let corner = Selection::of_vertices([cube.vertices()[0].0]);
+        let cut = run(&cut, &cube, &corner);
+        let open = run(&Delete {}, &cut.mesh, &cut.picked).mesh;
+        let out = run(&with(FillKind::Grid), &open, &Selection::default());
+        assert_eq!(out.picked.faces.len(), 1);
+        assert_near(volume(&out.mesh), volume(&cut.mesh));
     }
 }

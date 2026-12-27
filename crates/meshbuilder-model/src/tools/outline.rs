@@ -240,6 +240,26 @@ pub(crate) fn crosses(ring: &[Point2]) -> bool {
     })
 }
 
+/// Whether the straight way between the corners `i` and `j` of the outline `ring` runs inside it
+/// and touches no other corner.
+pub(crate) fn sees(ring: &[Point2], i: usize, j: usize) -> bool {
+    let (Some(&a), Some(&b)) = (ring.get(i), ring.get(j)) else {
+        return false;
+    };
+    let way = b - a;
+    let corners = ring.iter().enumerate();
+    let touched = corners.filter(|(k, _)| ![i, j].contains(k)).any(|(_, p)| {
+        let part = ((p - a).dot(&way) / way.norm_squared()).clamp(0.0, 1.0);
+        (p - (a + way * part)).norm() <= Tolerance::DEFAULT.linear
+    });
+    let mut others = ring.iter().zip(ring.iter().cycle().skip(1));
+    !touched
+        && inside(ring, a + way / 2.0)
+        && !others.any(|(c, d)| {
+            turn(a, b, *c) * turn(a, b, *d) < 0.0 && turn(*c, *d, a) * turn(*c, *d, b) < 0.0
+        })
+}
+
 /// Splits `rings` along the way from the vertex `a` to the vertex `b`, when one of them has
 /// both and they are no neighbors in it.
 pub(crate) fn split_ring(rings: &mut Vec<Vec<u32>>, a: u32, b: u32) {

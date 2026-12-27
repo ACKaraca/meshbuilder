@@ -204,11 +204,11 @@ impl<'a> Plan<'a> {
             if !self.is_picked([v, *end]) {
                 // The side of the strip runs beside the picked edge at the distance 1 and
                 // meets this edge here.
-                // shortcut: at edges less than 30 degrees apart the slot stops at 2, so the
+                // shortcut: at edges less than 6 degrees apart the slot stops at 10, so the
                 // strip is narrower there; follow the side past the edge when that matters.
                 let reach = [before(fan, i), next].map(|j| {
                     let other = beside(j)?;
-                    Some(1.0 / way.cross(other).norm().max(0.5))
+                    Some(1.0 / way.cross(other).norm().max(0.1))
                 });
                 let slide = match reach {
                     [Some(a), Some(b)] => f64::midpoint(a, b),
@@ -848,7 +848,8 @@ mod tests {
 
     use super::super::remove::Delete;
     use super::super::testing::{
-        area, assert_near, counts, cube, edges, facing, refused, run, sheet, sphere, volume,
+        area, assert_near, counts, cube, edges, facing, polygons, refused, run, sheet, sphere,
+        volume,
     };
     use super::*;
 
@@ -881,6 +882,30 @@ mod tests {
                 assert_near(volume(&out), wanted);
             }
         }
+    }
+
+    #[test]
+    fn a_strip_is_as_wide_at_a_pointed_corner() {
+        // A wedge whose top has a corner of 10 degrees.
+        let (sin, cos) = 10.0_f64.to_radians().sin_cos();
+        let flat = [[0.0, 0.0], [4.0, 0.0], [4.0 * cos, 4.0 * sin]];
+        let [low, high] = [0.0, 1.0].map(|z| flat.map(|[x, y]| [x, y, z]));
+        let faces = [
+            vec![2, 1, 0],
+            vec![3, 4, 5],
+            vec![0, 1, 4, 3],
+            vec![1, 2, 5, 4],
+            vec![2, 0, 3, 5],
+        ];
+        let wedge = polygons(&[low, high].concat(), &faces);
+        let id = |v: usize| wedge.vertices()[v].0;
+        let picked = Selection::of_edges([[id(3), id(4)]]);
+        let out = run(&by(0.05, 1, 0.5), &wedge, &picked).mesh;
+        assert_eq!(counts(&out), (8, 6, 0));
+        let top = facing(&out, [0.0, 0.0, 1.0]);
+        let (_, ring) = out.faces().iter().find(|f| f.0 == top).unwrap();
+        let near = out.corner_positions(ring).into_iter().map(|p| p.y);
+        assert_near(near.fold(f64::INFINITY, f64::min), 0.05);
     }
 
     #[test]

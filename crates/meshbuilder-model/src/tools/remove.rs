@@ -7,6 +7,7 @@ use arc_base::{Error, Limits, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::clean::without_folds;
 use crate::edit::{Edit, key, middle};
 use crate::error::codes;
 use crate::mesh::{PolyMesh, sides};
@@ -101,7 +102,9 @@ impl Operation for Merge {
         edit.set_position(*first, place);
         join(&mut edit, |v| if merged.contains(&v) { *first } else { v });
         let picked = Selection::of_vertices([edit.vertex_id(*first)]);
-        Ok(Changed::new(edit.finish(limits)?, picked))
+        let out = without_folds(edit.finish(limits)?, mesh, limits)?;
+        let picked = picked.kept(&out);
+        Ok(Changed::new(out, picked))
     }
 }
 
@@ -123,6 +126,7 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
     use super::super::testing::{counts, cube, edges, polygons, refused, run};
+    use super::super::topology::Triangulate;
     use super::*;
     use crate::identity::ComponentId;
 
@@ -159,6 +163,17 @@ mod tests {
         // Across a face: it folds flat and goes, and its neighbors close over it.
         let across = run(&merge, &cube, &ids(&[ring[0], ring[2]])).mesh;
         assert_eq!(counts(&across), (7, 5, 0));
+        // Across two triangles: every pair of triangles that would lie back to back goes.
+        let triangles = run(&Triangulate {}, &cube, &Selection::default()).mesh;
+        let ring = |face: usize| triangles.faces()[face].1.clone();
+        let next = (1..12)
+            .find(|f| ring(*f).iter().filter(|v| ring(0).contains(v)).count() == 2)
+            .unwrap();
+        let ends = ring(0).into_iter().chain(ring(next));
+        let ends = ends.filter(|v| !(ring(0).contains(v) && ring(next).contains(v)));
+        let across = run(&merge, &triangles, &ids(&ends.collect::<Vec<_>>())).mesh;
+        assert_eq!(counts(&across), (5, 6, 0));
+        assert_eq!(across.edges().all.len(), 9);
         // Two corners of a longer face: it falls apart into two.
         let ngon = (0..6).map(|i| {
             let (sin, cos) = (std::f64::consts::TAU * f64::from(i) / 6.0).sin_cos();
