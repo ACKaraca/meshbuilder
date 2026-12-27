@@ -15,6 +15,7 @@ use arc_doc::Snapshot;
 use arc_ui::ProductOverlay;
 use arc_ui::hooks::OverlayColor;
 use meshbuilder_model::PolyMesh;
+use meshbuilder_model::animation::world_matrix_at;
 use meshbuilder_model::operation::Length;
 use meshbuilder_model::scene::{self, MAX_SIZE, SceneObject};
 use meshbuilder_model::sculpt::{Brush, BrushKind, Contact, LEAST_SPACING, Sample, Stroke};
@@ -78,6 +79,7 @@ pub struct Sculpting {
     /// From the coordinates of the object to those of the scene, and back.
     placed: Matrix,
     inverse: Matrix,
+    frame: i32,
     contact: Option<Contact>,
     running: Option<Running>,
     /// The mesh changed since the last [`Sculpting::preview`].
@@ -85,22 +87,27 @@ pub struct Sculpting {
 }
 
 /// The mesh of `object` with its identifier and its place.
-fn read(snapshot: &Snapshot, object: ObjectId) -> Result<(ObjectId, Arc<PolyMesh>, Matrix)> {
+fn read(
+    snapshot: &Snapshot,
+    object: ObjectId,
+    frame: i32,
+) -> Result<(ObjectId, Arc<PolyMesh>, Matrix)> {
     let missing = || Error::new(codes::NO_OBJECT);
     let id = SceneObject::of(snapshot, object)?.mesh;
     let mesh = scene::mesh_of(snapshot, object, &Limits::DEFAULT)?;
-    let placed = scene::world_matrix(snapshot, object)?;
+    let placed = world_matrix_at(snapshot, object, f64::from(frame))?;
     Ok((id.ok_or_else(missing)?, mesh.ok_or_else(missing)?, placed))
 }
 
 impl Sculpting {
-    /// Takes up `brush` for the mesh of `object`.
+    /// Takes up `brush` for the mesh of `object` as it stands at `frame`.
     ///
     /// # Errors
     /// `mb.ui.no_object` for an object without a mesh, and the errors of the model.
-    pub fn new(snapshot: &Snapshot, object: ObjectId, brush: Brush) -> Result<Self> {
-        let (mesh, base, placed) = read(snapshot, object)?;
+    pub fn new(snapshot: &Snapshot, object: ObjectId, brush: Brush, frame: i32) -> Result<Self> {
+        let (mesh, base, placed) = read(snapshot, object, frame)?;
         Ok(Self {
+            frame,
             object,
             mesh,
             revision: snapshot.revision(),
@@ -136,7 +143,7 @@ impl Sculpting {
         if self.revision == snapshot.revision() {
             return Ok(());
         }
-        let (mesh, base, placed) = read(snapshot, self.object)?;
+        let (mesh, base, placed) = read(snapshot, self.object, self.frame)?;
         self.stroke.restart(base.clone(), self.brush)?;
         self.inverse = placed.inverse()?;
         (self.mesh, self.base, self.placed) = (mesh, base, placed);

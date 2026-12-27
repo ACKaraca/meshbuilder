@@ -12,7 +12,9 @@ use meshbuilder_commands::animation::{
     CLEAR, DELETE_KEYS, FOLLOW_PATH, KEY_VALUE, MOVE_KEYS, ORBIT, SET_INTERPOLATION, SET_KEY,
 };
 use meshbuilder_commands::mesh::FACES;
-use meshbuilder_commands::object::{CREATE, PARENT, SET_FIELD, TRANSFORM};
+use meshbuilder_commands::object::{
+    CREATE, MOVE_OBJECTS, PARENT, ROTATE_OBJECTS, SET_FIELD, TRANSFORM,
+};
 use meshbuilder_commands::scene::{CREATE_CAMERA, CREATE_EMPTY, GROUP, SET_CAMERA, SET_SCENE};
 use meshbuilder_commands::{error, material};
 use meshbuilder_io::EXPORT_MESH;
@@ -633,4 +635,27 @@ fn a_glb_file_has_the_cameras_of_the_scene() {
         let found = Vector3::new(row(0), row(1), row(2));
         assert!((found - turn(expected)).norm() < 1e-6, "{found}");
     }
+}
+
+#[test]
+fn moving_an_animated_object_makes_a_key_at_the_shown_frame() {
+    let mut env = Env::new();
+    let a = env.run(CREATE, json!({"shape": "box"}))["id"].clone();
+    let still = env.run(CREATE, json!({"shape": "box"}))["id"].clone();
+    env.run(SET_KEY, json!({"objects": [a], "frame": 1}));
+    env.run(
+        MOVE_OBJECTS,
+        json!({"objects": [a, still], "translation": [2, 0, 0], "frame": 11}),
+    );
+    close(at(&env, &a, 1.0, [0.0; 3]), [0.0; 3]);
+    close(at(&env, &a, 11.0, [0.0; 3]), [2.0, 0.0, 0.0]);
+    assert_eq!(key_frames(&object(&env, &a)).unwrap(), [1, 11]);
+    // Only what changed gets a key, and an object without keys just moves.
+    env.run(
+        ROTATE_OBJECTS,
+        json!({"objects": [a, still], "angle": HALF, "individual": true, "frame": 21}),
+    );
+    close(at(&env, &a, 21.0, [1.0, 0.0, 0.0]), [2.0, 1.0, 0.0]);
+    close(at(&env, &still, 1.0, [1.0, 0.0, 0.0]), [2.0, 1.0, 0.0]);
+    assert!(object(&env, &still).animation.is_none());
 }

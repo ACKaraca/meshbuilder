@@ -11,6 +11,7 @@ use arc_base::{Limits, ObjectId, Result};
 use arc_doc::Snapshot;
 use arc_geom::view::{Projection, ViewFrame};
 use arc_mesh::{MeshBvh, Ray, TriMesh};
+use meshbuilder_model::animation::{visible_at, world_matrix_at};
 use meshbuilder_model::scene::{self, OBJECT, SceneObject};
 use meshbuilder_model::{ComponentId, PolyMesh};
 
@@ -154,15 +155,16 @@ impl<'a> Trees<'a> {
 }
 
 impl Scene {
-    /// The meshes of `snapshot` as `mode` picks them: whole objects as they are drawn, their
+    /// The meshes of `snapshot` at `frame` as `mode` picks them: whole objects as they are drawn, their
     /// components in the mesh that is edited. An object that cannot be read is not drawn either,
     /// so it is left out.
     ///
     /// # Errors
     /// `doc.type.*` when the types are not registered.
-    pub fn read(snapshot: &Snapshot, mode: Mode) -> Result<Self> {
+    pub fn read(snapshot: &Snapshot, mode: Mode, frame: i32) -> Result<Self> {
         let objects = snapshot.iter_type(OBJECT)?;
-        let meshes = objects.filter_map(|(_, object)| place(snapshot, object.id, mode).ok()?);
+        let meshes =
+            objects.filter_map(|(_, object)| place(snapshot, object.id, mode, frame).ok()?);
         Ok(Self {
             meshes: meshes.collect(),
         })
@@ -211,9 +213,14 @@ impl Scene {
     }
 }
 
-fn place(snapshot: &Snapshot, id: ObjectId, mode: Mode) -> Result<Option<(Placed, TriMesh)>> {
+fn place(
+    snapshot: &Snapshot,
+    id: ObjectId,
+    mode: Mode,
+    frame: i32,
+) -> Result<Option<(Placed, TriMesh)>> {
     let limits = Limits::DEFAULT;
-    if !scene::is_visible(snapshot, id)? || SceneObject::of(snapshot, id)?.locked {
+    if !visible_at(snapshot, id, f64::from(frame))? || SceneObject::of(snapshot, id)?.locked {
         return Ok(None);
     }
     let mesh = if mode == Mode::Object {
@@ -224,7 +231,7 @@ fn place(snapshot: &Snapshot, id: ObjectId, mode: Mode) -> Result<Option<(Placed
     let Some(mesh) = mesh else {
         return Ok(None);
     };
-    let matrix = scene::world_matrix(snapshot, id)?;
+    let matrix = world_matrix_at(snapshot, id, f64::from(frame))?;
     let triangles = mesh.to_triangles(&matrix, &limits)?;
     if triangles.triangle_count() == 0 {
         return Ok(None);

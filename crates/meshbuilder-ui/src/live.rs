@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use arc_base::{Error, Limits, ObjectId, Result};
 use arc_doc::Snapshot;
 use meshbuilder_model::PolyMesh;
+use meshbuilder_model::animation::{placement_at, world_matrix_at};
 use meshbuilder_model::operation::Selection;
 use meshbuilder_model::scene::{self, SceneObject};
 use meshbuilder_model::transform::{Matrix, Placement};
@@ -108,6 +109,9 @@ struct State {
     release: bool,
     text_focus: Option<bool>,
     display: Display,
+    /// The shown frame; `None` before one was chosen.
+    frame: Option<i32>,
+    playing: bool,
 }
 
 /// The shared state.
@@ -187,6 +191,29 @@ impl Live {
         self.state().display = display;
     }
 
+    /// The frame the viewport shows; the first one until another is chosen.
+    // shortcut: one frame for all documents, keep it by document when people compare animations.
+    #[must_use]
+    pub fn frame(&self) -> i32 {
+        self.state().frame.unwrap_or(1)
+    }
+
+    /// Shows `frame`.
+    pub fn set_frame(&self, frame: i32) {
+        self.state().frame = Some(frame);
+    }
+
+    /// Whether the animation plays.
+    #[must_use]
+    pub fn playing(&self) -> bool {
+        self.state().playing
+    }
+
+    /// Plays the animation or stops it.
+    pub fn set_playing(&self, playing: bool) {
+        self.state().playing = playing;
+    }
+
     /// Tells whether a text field had the keyboard when this frame was drawn.
     pub fn set_text_focus(&self, focused: bool) {
         self.state().text_focus = Some(focused);
@@ -203,18 +230,20 @@ impl Live {
         std::mem::take(&mut self.state().requests)
     }
 
-    /// The matrix from the coordinates of the scene object `id` to those of the scene.
+    /// The matrix from the coordinates of the scene object `id` to those of the scene at the shown
+    /// frame.
     ///
     /// # Errors
-    /// The errors of [`scene::world_matrix`].
+    /// The errors of [`world_matrix_at`].
     pub fn world_matrix(&self, snapshot: &Snapshot, id: ObjectId) -> Result<Matrix> {
+        let frame = f64::from(self.frame());
         let placements = self.state().placements.clone();
         if placements.is_empty() {
-            return scene::world_matrix(snapshot, id);
+            return world_matrix_at(snapshot, id, frame);
         }
         let own = |id: ObjectId| match placements.get(&id) {
             Some(placement) => Ok(placement.matrix()),
-            None => Ok(SceneObject::of(snapshot, id)?.placement.matrix()),
+            None => Ok(placement_at(&SceneObject::of(snapshot, id)?, frame)?.matrix()),
         };
         let mut matrix = own(id)?;
         for parent in scene::ancestors(snapshot, id)? {

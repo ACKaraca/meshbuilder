@@ -177,6 +177,45 @@ const SCULPT: &[Tools] = tools![
     ]
 ];
 
+#[rustfmt::skip]
+const SCENE: &[Tools] = tools![
+    message_id: "mb-app-group-camera" => [
+        "camera.add", "!camera", message_id: "mb-app-tool-camera-add";
+        "camera.look_through", "!display-shaded", message_id: "mb-app-tool-look-through";
+        "camera.to_view", "move", message_id: "mb-app-tool-camera-to-view";
+        "camera.use", "check", message_id: "mb-app-tool-camera-use";
+    ]
+    message_id: "mb-app-group-structure" => [
+        "meshbuilder.object.create_empty", "empty", message_id: "mb-app-tool-empty";
+        "meshbuilder.object.group", "group", message_id: "mb-app-tool-group";
+    ]
+];
+
+#[rustfmt::skip]
+const ANIMATION: &[Tools] = tools![
+    message_id: "mb-app-group-play" => [
+        "animation.play", "!play", message_id: "mb-app-tool-play";
+        "animation.to_start", "to-start", message_id: "mb-app-tool-to-start";
+        "animation.back", "step-back", message_id: "mb-app-tool-back";
+        "animation.forward", "step-forward", message_id: "mb-app-tool-forward";
+        "animation.to_end", "to-end", message_id: "mb-app-tool-to-end";
+    ]
+    message_id: "mb-app-group-keys" => [
+        "animation.key", "!key-add", message_id: "mb-app-tool-key";
+        "animation.remove_key", "key-delete", message_id: "mb-app-tool-key-remove";
+        "meshbuilder.animation.clear", "clean", message_id: "mb-app-tool-clear";
+    ]
+    message_id: "mb-app-group-ways" => [
+        "meshbuilder.animation.set_interpolation interpolation=smooth", "wave", message_id: "mb-app-tool-smooth-way";
+        "meshbuilder.animation.set_interpolation interpolation=linear", "slide", message_id: "mb-app-tool-linear-way";
+        "meshbuilder.animation.set_interpolation interpolation=constant", "stairs", message_id: "mb-app-tool-constant-way";
+    ]
+    message_id: "mb-app-group-paths" => [
+        "meshbuilder.animation.orbit", "torus", message_id: "mb-app-tool-orbit";
+        "animation.follow", "curve-deform", message_id: "mb-app-tool-follow";
+    ]
+];
+
 fn button(registry: &Registry, (line, icon, name): &Tool) -> Option<ToolItem> {
     let command = line.split(' ').next().unwrap_or_default();
     // Lines without a command choose something in the viewport.
@@ -410,6 +449,18 @@ pub fn command_tabs(registry: &Registry) -> Vec<CommandTab> {
             },
             SCULPT,
         ),
+        tab(
+            Message {
+                message_id: "mb-app-tab-scene",
+            },
+            SCENE,
+        ),
+        tab(
+            Message {
+                message_id: "mb-app-tab-animation",
+            },
+            ANIMATION,
+        ),
         view(),
     ]
 }
@@ -591,7 +642,7 @@ mod tests {
             .iter()
             .map(|(name, _)| (*name).to_owned());
         let names: Vec<String> = own.chain(starter).collect();
-        let every = [EDIT, SELECT, MESH, SHAPE, UV, SCULPT]
+        let every = [EDIT, SELECT, MESH, SHAPE, UV, SCULPT, SCENE, ANIMATION]
             .into_iter()
             .flatten();
         for (line, icon, _) in every.flat_map(|(_, tools)| tools.iter()) {

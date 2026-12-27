@@ -262,6 +262,12 @@ pub fn setting_label(name: &str) -> Option<&'static str> {
         "camera" => Message { message_id: "mb-set-camera" },
         "background" => Message { message_id: "mb-set-background" },
         "transparent" => Message { message_id: "mb-set-transparent" },
+        "frame" => Message { message_id: "mb-set-frame" },
+        "ease_in" => Message { message_id: "mb-set-ease-in" },
+        "ease_out" => Message { message_id: "mb-set-ease-out" },
+        "ease_in_out" => Message { message_id: "mb-set-ease-in-out" },
+        "hold" => Message { message_id: "mb-set-hold" },
+        "repeat" => Message { message_id: "mb-set-repeat" },
         _ => return None,
     };
     Some(message.message_id)

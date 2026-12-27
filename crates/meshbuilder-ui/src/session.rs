@@ -43,7 +43,11 @@ pub(crate) enum Subject {
         inverse: Matrix,
     },
     /// Whole objects, none below another.
-    Objects { ids: Vec<ObjectId> },
+    Objects {
+        ids: Vec<ObjectId>,
+        /// The frame they are shown at.
+        frame: i32,
+    },
 }
 
 /// The axis a drag is held to.
@@ -159,7 +163,8 @@ impl Session {
                     out.extend(picked);
                 }
             }
-            Subject::Objects { ids } => {
+            Subject::Objects { ids, frame } => {
+                out.insert("frame".into(), (*frame).into());
                 let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
                 out.insert("objects".into(), ids.into());
             }
@@ -461,7 +466,9 @@ impl Session {
                     live.set_edited(Some(edited));
                 }
             }
-            Subject::Objects { ids } => live.set_placements(self.placements(snapshot, ids)?),
+            Subject::Objects { ids, frame } => {
+                live.set_placements(self.placements(snapshot, ids, *frame)?);
+            }
         }
         Ok(())
     }
@@ -470,6 +477,7 @@ impl Session {
         &self,
         snapshot: &Snapshot,
         ids: &[ObjectId],
+        frame: i32,
     ) -> Result<BTreeMap<ObjectId, meshbuilder_model::transform::Placement>> {
         let three = |name: &str| -> Option<Vector3> {
             let value = self.settings.get(name)?.clone();
@@ -487,19 +495,29 @@ impl Session {
                 let axis = axis
                     .and_then(|a| a.try_normalize(0.0))
                     .unwrap_or(Vector3::z());
-                changed_placements(snapshot, ids, pivot, individual, |world, pivot| {
-                    Matrix::rotation(pivot, axis, angle).after(world)
-                })
+                changed_placements(
+                    snapshot,
+                    ids,
+                    pivot,
+                    individual,
+                    Some(frame),
+                    |world, pivot| Matrix::rotation(pivot, axis, angle).after(world),
+                )
             }
             Some(Verb::Scale) => {
                 let factors = three("factors").unwrap_or(Vector3::repeat(1.0));
-                changed_placements(snapshot, ids, pivot, individual, |world, pivot| {
-                    scaled(world, pivot, factors)
-                })
+                changed_placements(
+                    snapshot,
+                    ids,
+                    pivot,
+                    individual,
+                    Some(frame),
+                    |world, pivot| scaled(world, pivot, factors),
+                )
             }
             _ => {
                 let way = Matrix::translation(three("translation").unwrap_or_default());
-                changed_placements(snapshot, ids, pivot, individual, |world, _| {
+                changed_placements(snapshot, ids, pivot, individual, Some(frame), |world, _| {
                     way.after(world)
                 })
             }

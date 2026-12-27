@@ -32,6 +32,7 @@ use arc_ui::{
 use meshbuilder_commands::tool::Tool;
 use meshbuilder_commands::tools::tools;
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
+use meshbuilder_model::animation::world_matrix_at;
 use meshbuilder_model::operation::Selection;
 use meshbuilder_model::scene::SceneObject;
 use meshbuilder_model::sculpt::Brush;
@@ -42,6 +43,7 @@ use crate::focus::{self, Focus, WORLD, converted, mesh_of, of_components, of_obj
 use crate::gizmo::{AXES, Gizmo, Handle, Verb};
 use crate::live::{Display, Edited, Live};
 use crate::pick::{Component, Mode, Pointer, Scene, pick};
+use crate::playing::Following;
 use crate::region::{Region, pick_region};
 use crate::sculpt::Sculpting;
 use crate::session::{Hold, Session, Snap, Subject};
@@ -208,8 +210,8 @@ struct Band {
     drawn: bool,
 }
 
-/// What a [`Focus`] was made from: the revision, the mode, the objects and the count of picks.
-type Stamp = (u64, Mode, Vec<ObjectId>, u64);
+/// What a [`Focus`] was made from: the revision, the frame, the mode, the objects and the count of picks.
+type Stamp = (u64, i32, Mode, Vec<ObjectId>, u64);
 
 /// The controller of one tab.
 #[derive(Debug)]
@@ -228,8 +230,8 @@ pub struct MeshInteraction {
     pub(crate) shown_picks: Option<(u64, u64)>,
     /// What is picked and where; the stamp says from what it was made.
     focus: Option<(Stamp, Option<Focus>)>,
-    /// The meshes at a revision, for picking.
-    scene: Option<((u64, Mode), Scene)>,
+    /// The meshes at a revision and a frame, for picking.
+    scene: Option<((u64, i32, Mode), Scene)>,
     pub(crate) session: Option<Session>,
     pub(crate) last: Option<Last>,
     /// The running tool has to be shown again.
@@ -273,6 +275,10 @@ pub struct MeshInteraction {
     pub(crate) soft_radius: Option<Value>,
     /// The files read and written, shown above the command line.
     pub(crate) files: Vec<String>,
+    /// The frame that was drawn last.
+    pub(crate) frame: Option<i32>,
+    /// The camera the viewport looks through.
+    pub(crate) following: Option<Following>,
 }
 
 impl MeshInteraction {
@@ -319,6 +325,8 @@ impl MeshInteraction {
             soft: false,
             soft_radius: None,
             files: Vec::new(),
+            frame: None,
+            following: None,
         }
     }
 
@@ -398,12 +406,12 @@ impl MeshInteraction {
     // shortcut: one change prepares every mesh again, keep those that did not change when large
     // scenes make the first pick after an edit slow.
     fn scene(&mut self, snapshot: &Snapshot) -> &Scene {
-        let stamp = (snapshot.revision(), self.mode);
+        let stamp = (snapshot.revision(), self.live.frame(), self.mode);
         let old = self.scene.take().filter(|(of, _)| *of == stamp);
         let (_, scene) = self.scene.insert(
             // An object that cannot be read is not drawn either: there is nothing to pick.
             old.unwrap_or_else(|| {
-                let scene = Scene::read(snapshot, self.mode);
+                let scene = Scene::read(snapshot, self.mode, stamp.1);
                 (stamp, scene.unwrap_or_default())
             }),
         );
@@ -432,18 +440,19 @@ impl MeshInteraction {
             Some(object) => vec![object],
             None => cx.selection().to_vec(),
         };
-        let stamp = (snapshot.revision(), self.mode, objects, self.picks);
+        let frame = self.live.frame();
+        let stamp = (snapshot.revision(), frame, self.mode, objects, self.picks);
         if self.focus.as_ref().is_some_and(|(of, _)| *of == stamp) {
             return;
         }
         if self.mode == Mode::Object {
-            let focus = of_objects(&snapshot, &stamp.2);
+            let focus = of_objects(&snapshot, &stamp.3, frame);
             self.focus = Some((stamp, focus));
             return;
         }
         let found = self.object.and_then(|object| {
             let mesh = mesh_of(&snapshot, object)?;
-            let world = meshbuilder_model::scene::world_matrix(&snapshot, object).ok()?;
+            let world = world_matrix_at(&snapshot, object, f64::from(frame)).ok()?;
             // Components an undo took away are no longer picked.
             let kept = self.picked.clone().kept(&mesh);
             let focus = of_components(&mesh, &world, &kept);
@@ -503,7 +512,7 @@ impl MeshInteraction {
                 }
                 focus::users(&snapshot, *mesh)
             }
-            Subject::Objects { ids } => {
+            Subject::Objects { ids, .. } => {
                 meshbuilder_model::scene::with_descendants(&snapshot, ids.iter().copied())
                     .unwrap_or_default()
             }
@@ -527,7 +536,7 @@ impl MeshInteraction {
                     .collect();
                 (vec![*object], Some(ids))
             }
-            Subject::Objects { ids } => {
+            Subject::Objects { ids, .. } => {
                 let below =
                     meshbuilder_model::scene::with_descendants(snapshot, ids.iter().copied());
                 (below.unwrap_or_default(), None)
@@ -845,6 +854,8 @@ impl MeshInteraction {
             self.take_up(cx, brush)?;
         } else if text == brush::DONE.0 {
             self.lay_down(cx);
+        } else if self.scene_option(cx, text)? {
+            return Ok(true);
         } else if let Some(done) = self.view_option(cx, text)? {
             return Ok(done);
         } else if text == TAKE.0 {
@@ -1026,6 +1037,7 @@ impl Interaction for MeshInteraction {
             session.fixed = false;
             self.dirty = true;
         }
+        self.show_frame(cx);
         self.refresh(cx);
         self.show_session(cx);
         let revision = cx.document().map_or(0, |d| d.snapshot().revision());

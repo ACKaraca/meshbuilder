@@ -30,8 +30,28 @@ pub mod codes {
         message_id: "mb-ui-no-object",
     };
 
+    /// A key was asked for without a selected object.
+    pub const NOTHING_SELECTED: ErrorCode = ErrorCode {
+        code: "mb.ui.nothing_selected",
+        category: Category::InvalidInput,
+        message_id: "mb-ui-select-first",
+    };
+    /// An object was to follow a path without both of them selected.
+    pub const NO_PATH_PAIR: ErrorCode = ErrorCode {
+        code: "mb.ui.no_path_pair",
+        category: Category::InvalidInput,
+        message_id: "mb-ui-no-path-pair",
+    };
+
     /// Every code of this crate.
-    pub const ALL: &[ErrorCode] = &[NO_FACES, NO_COMPONENTS, NO_EDGES, NO_OBJECT];
+    pub const ALL: &[ErrorCode] = &[
+        NO_FACES,
+        NO_COMPONENTS,
+        NO_EDGES,
+        NO_OBJECT,
+        NOTHING_SELECTED,
+        NO_PATH_PAIR,
+    ];
 }
 
 #[cfg(test)]

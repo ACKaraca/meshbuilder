@@ -7,6 +7,7 @@ use arc_base::math::{Point3, Vector3};
 use arc_base::{Dimension, Error, Limits, ObjectId, Quantity, Result, Tolerance};
 use arc_command::{CommandSpec, Context, IdParam, QuantityParam, Registry};
 use arc_doc::{FieldPath, Header, Snapshot, Txn, TypeKey, Value, ValueType};
+use meshbuilder_model::animation::{is_animated, world_matrix_at};
 use meshbuilder_model::edit::middle;
 use meshbuilder_model::error::codes::SHAPE_FIELDS;
 use meshbuilder_model::scene::{
@@ -16,6 +17,7 @@ use meshbuilder_model::transform::{Matrix, Placement};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::animation::key_changes;
 use crate::error::codes;
 use crate::mesh::target;
 use crate::{Changed, Message, edit, quantity, shapes, targets};
@@ -420,6 +422,10 @@ fn set_field(ctx: &mut Context<'_>, p: SetField) -> Result<Changed> {
 pub struct MoveObjects {
     /// The way along X, Y and Z of the scene, in meters.
     pub translation: [f64; 3],
+    /// The frame the objects are shown at: one with keys gets a key there instead of a new place
+    /// for every frame.
+    #[serde(default)]
+    pub frame: Option<i32>,
     /// The scene objects; the selection when empty. What is below an object moves with it.
     #[serde(default)]
     #[schemars(length(max = 100_000))]
@@ -443,7 +449,9 @@ pub(crate) fn top_targets(ctx: &mut Context<'_>, named: &[IdParam]) -> Result<Ve
 
 fn move_objects(ctx: &mut Context<'_>, p: MoveObjects) -> Result<Changed> {
     let way = Matrix::translation(Vector3::from(p.translation));
-    place_objects(ctx, &p.objects, None, true, |world, _| way.after(world))
+    place_objects(ctx, &p.objects, None, true, p.frame, |world, _| {
+        way.after(world)
+    })
 }
 
 /// Parameters of [`ROTATE_OBJECTS`].
@@ -461,6 +469,10 @@ pub struct RotateObjects {
     /// Whether each object turns about its own origin instead.
     #[serde(default)]
     pub individual: bool,
+    /// The frame the objects are shown at: one with keys gets a key there instead of a new place
+    /// for every frame.
+    #[serde(default)]
+    pub frame: Option<i32>,
     /// The scene objects; the selection when empty. What is below an object turns with it.
     #[serde(default)]
     #[schemars(length(max = 100_000))]
@@ -483,19 +495,25 @@ pub struct ScaleObjects {
     /// Whether each object keeps its own origin instead.
     #[serde(default)]
     pub individual: bool,
+    /// The frame the objects are shown at: one with keys gets a key there instead of a new place
+    /// for every frame.
+    #[serde(default)]
+    pub frame: Option<i32>,
     /// The scene objects; the selection when empty. What is below an object is scaled with it.
     #[serde(default)]
     #[schemars(length(max = 100_000))]
     pub objects: Vec<IdParam>,
 }
 
-/// The scene matrix of each of `objects`.
-fn worlds(snapshot: &Snapshot, objects: &[ObjectId]) -> Result<Vec<(ObjectId, Matrix)>> {
-    let of = |id: &ObjectId| Ok((*id, scene::world_matrix(snapshot, *id)?));
-    objects.iter().map(of).collect()
+/// The scene matrix of the object `id`, at `frame` when one is given.
+fn matrix_at(snapshot: &Snapshot, id: ObjectId, frame: Option<i32>) -> Result<Matrix> {
+    match frame {
+        Some(frame) => world_matrix_at(snapshot, id, f64::from(frame)),
+        None => scene::world_matrix(snapshot, id),
+    }
 }
 
-/// The placements of `objects` after `change`, which gets the scene matrix of an object and the
+/// The placements of `objects`, at `frame` when one is given, after `change`, which gets the scene matrix of an object and the
 /// point that stays: its own origin when `individual`, else `pivot` or the middle of the origins.
 /// The objects stand side by side: none is below another one.
 ///
@@ -506,9 +524,11 @@ pub fn changed_placements(
     objects: &[ObjectId],
     pivot: Option<Point3>,
     individual: bool,
+    frame: Option<i32>,
     change: impl Fn(&Matrix, Point3) -> Matrix,
 ) -> Result<Vec<(ObjectId, Placement)>> {
-    let worlds = worlds(snapshot, objects)?;
+    let of = |id: &ObjectId| Ok((*id, matrix_at(snapshot, *id, frame)?));
+    let worlds: Vec<(ObjectId, Matrix)> = objects.iter().map(of).collect::<Result<_>>()?;
     let origins: Vec<Point3> = worlds
         .iter()
         .map(|(_, m)| m.point(&Point3::origin()))
@@ -517,9 +537,7 @@ pub fn changed_placements(
     let placements = worlds.iter().zip(origins).map(|((id, world), origin)| {
         let to = change(world, if individual { origin } else { pivot });
         let local = match scene::ancestors(snapshot, *id)?.first() {
-            Some(parent) => scene::world_matrix(snapshot, *parent)?
-                .inverse()?
-                .after(&to),
+            Some(parent) => matrix_at(snapshot, *parent, frame)?.inverse()?.after(&to),
             None => to,
         };
         Ok((*id, Placement::from_matrix(&local)?))
@@ -532,15 +550,18 @@ fn place_objects(
     named: &[IdParam],
     pivot: Option<[f64; 3]>,
     individual: bool,
+    frame: Option<i32>,
     change: impl Fn(&Matrix, Point3) -> Matrix,
 ) -> Result<Changed> {
     let ids = top_targets(ctx, named)?;
-    let txn = ctx.txn()?;
-    let snapshot = txn.snapshot().clone();
+    let snapshot = ctx.txn()?.snapshot().clone();
     let pivot = pivot.map(Point3::from);
-    for (id, to) in changed_placements(&snapshot, &ids, pivot, individual, change)? {
-        let from = SceneObject::of(&snapshot, id)?.placement;
-        write_placement(txn, id, &from, &to)?;
+    for (id, to) in changed_placements(&snapshot, &ids, pivot, individual, frame, change)? {
+        let object = SceneObject::of(&snapshot, id)?;
+        match frame.filter(|_| is_animated(&object)) {
+            Some(frame) => key_changes(ctx, id, &object, frame, &to)?,
+            None => write_placement(ctx.txn()?, id, &object.placement, &to)?,
+        }
     }
     Ok(Changed { objects: ids.len() })
 }
@@ -550,16 +571,26 @@ fn rotate_objects(ctx: &mut Context<'_>, p: RotateObjects) -> Result<Changed> {
     let axis = Vector3::from(p.axis)
         .try_normalize(Tolerance::DEFAULT.angular)
         .ok_or_else(|| Error::new(codes::FIELD_VALUE).with_arg("field", "axis"))?;
-    place_objects(ctx, &p.objects, p.pivot, p.individual, |world, pivot| {
-        Matrix::rotation(pivot, axis, angle).after(world)
-    })
+    place_objects(
+        ctx,
+        &p.objects,
+        p.pivot,
+        p.individual,
+        p.frame,
+        |world, pivot| Matrix::rotation(pivot, axis, angle).after(world),
+    )
 }
 
 fn scale_objects(ctx: &mut Context<'_>, p: ScaleObjects) -> Result<Changed> {
     let factors = Vector3::from(p.factors);
-    place_objects(ctx, &p.objects, p.pivot, p.individual, |world, pivot| {
-        scaled(world, pivot, factors)
-    })
+    place_objects(
+        ctx,
+        &p.objects,
+        p.pivot,
+        p.individual,
+        p.frame,
+        |world, pivot| scaled(world, pivot, factors),
+    )
 }
 
 /// `world` scaled by `factors` along its own axes, with its origin moved away from `pivot`.

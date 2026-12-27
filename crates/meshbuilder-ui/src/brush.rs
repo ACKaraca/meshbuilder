@@ -84,7 +84,12 @@ impl MeshInteraction {
             ..self.brush
         };
         self.last = None;
-        self.sculpting = Some(Sculpting::new(&cx.document()?.snapshot(), object, brush)?);
+        self.sculpting = Some(Sculpting::new(
+            &cx.document()?.snapshot(),
+            object,
+            brush,
+            self.live.frame(),
+        )?);
         Ok(())
     }
 

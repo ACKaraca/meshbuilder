@@ -6,6 +6,7 @@ use arc_base::math::{Point3, Vector3};
 use arc_base::{Limits, ObjectId, Result};
 use arc_doc::Snapshot;
 use meshbuilder_model::PolyMesh;
+use meshbuilder_model::animation::world_matrix_at;
 use meshbuilder_model::edit::{face_normals, middle};
 use meshbuilder_model::operation::Selection;
 use meshbuilder_model::scene::{self, SceneObject};
@@ -35,12 +36,12 @@ fn own_axes(matrix: &Matrix) -> [Vector3; 3] {
     WORLD.map(|axis| matrix.vector(&axis).try_normalize(0.0).unwrap_or(axis))
 }
 
-/// The place of whole `objects`; `None` without any or when one of them has no place, such as a
+/// The place of whole `objects` at `frame`; `None` without any or when one of them has no place, such as a
 /// mesh.
-pub(crate) fn of_objects(snapshot: &Snapshot, objects: &[ObjectId]) -> Option<Focus> {
+pub(crate) fn of_objects(snapshot: &Snapshot, objects: &[ObjectId], frame: i32) -> Option<Focus> {
     let worlds: Result<Vec<Matrix>> = objects
         .iter()
-        .map(|id| scene::world_matrix(snapshot, *id))
+        .map(|id| world_matrix_at(snapshot, *id, f64::from(frame)))
         .collect();
     let worlds = worlds.ok()?;
     let first = worlds.first()?;

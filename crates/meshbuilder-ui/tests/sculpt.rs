@@ -107,7 +107,7 @@ fn a_stroke_shows_what_its_command_commits_and_the_next_one_goes_on_from_there()
         let drawing = Drawing::new();
         let snapshot = drawing.document.snapshot();
         let before = drawing.mesh();
-        let mut tool = Sculpting::new(&snapshot, drawing.ball, brush(BrushKind::Draw)).unwrap();
+        let mut tool = Sculpting::new(&snapshot, drawing.ball, brush(BrushKind::Draw), 1).unwrap();
         assert!(!tool.hover(&pointer(&view, [5.0, 5.0])));
         assert!(tool.overlays().is_empty());
         assert!(
@@ -180,7 +180,7 @@ fn a_grab_carries_the_surface_with_the_pointer() {
     for view in views() {
         let drawing = Drawing::new();
         let snapshot = drawing.document.snapshot();
-        let mut tool = Sculpting::new(&snapshot, drawing.ball, brush(BrushKind::Grab)).unwrap();
+        let mut tool = Sculpting::new(&snapshot, drawing.ball, brush(BrushKind::Grab), 1).unwrap();
         // The vertex nearest to the viewer is dragged to another pixel.
         let world = scene::world_matrix(&snapshot, drawing.ball).unwrap();
         let before = drawing.mesh();
@@ -211,7 +211,7 @@ fn a_grab_carries_the_surface_with_the_pointer() {
 fn settings_change_in_their_ranges() {
     let drawing = Drawing::new();
     let snapshot = drawing.document.snapshot();
-    let mut tool = Sculpting::new(&snapshot, drawing.ball, Brush::default()).unwrap();
+    let mut tool = Sculpting::new(&snapshot, drawing.ball, Brush::default(), 1).unwrap();
     tool.set("radius".into(), json!("25 cm")).unwrap();
     tool.set("brush".into(), json!("clay")).unwrap();
     assert!(tool.set("strength".into(), json!(3)).is_err());

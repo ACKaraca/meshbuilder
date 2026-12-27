@@ -20,6 +20,7 @@ use meshbuilder_model::scene::OBJECT;
 use meshbuilder_ui::interaction::{MeshInteraction, Names};
 use meshbuilder_ui::live::Live;
 use meshbuilder_ui::panels::{OutlinerPanel, PropertiesPanel};
+use meshbuilder_ui::timeline::TimelinePanel;
 
 pub mod chrome;
 pub mod extract;
@@ -33,6 +34,8 @@ pub const PROPERTIES: &str = "meshbuilder.properties";
 pub const OUTLINER: &str = "meshbuilder.outliner";
 /// The command line.
 pub const COMMAND_LINE: &str = "meshbuilder.command_line";
+/// The timeline.
+pub const TIMELINE: &str = "meshbuilder.timeline";
 
 /// A message of the application.
 struct Message {
@@ -56,6 +59,9 @@ const PANEL_OUTLINER: Message = Message {
 };
 const PANEL_COMMAND_LINE: Message = Message {
     message_id: "mb-app-panel-command-line",
+};
+const PANEL_TIMELINE: Message = Message {
+    message_id: "mb-app-panel-timeline",
 };
 const MENU_MODEL: Message = Message {
     message_id: "mb-app-menu-model",
@@ -89,7 +95,7 @@ fn entry(
 }
 
 /// The product of the application: the types and commands of `meshbuilder-commands`, the shell
-/// commands and settings, the `meshb` package, four panels and the extractor of scene objects.
+/// commands and settings, the `meshb` package, five panels and the extractor of scene objects.
 ///
 /// # Errors
 /// The registries' errors; none occur for this set.
@@ -116,6 +122,10 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
     }))?;
     builder.panel(entry(OUTLINER, &PANEL_OUTLINER, || {
         shell::panel(OutlinerPanel::default())
+    }))?;
+    let shown = live.clone();
+    builder.panel(entry(TIMELINE, &PANEL_TIMELINE, move || {
+        shell::panel(TimelinePanel::new(shown.clone()))
     }))?;
     builder.panel(entry(COMMAND_LINE, &PANEL_COMMAND_LINE, || {
         shell::panel(CommandLinePanel)
@@ -183,7 +193,7 @@ fn tabs(panel: &str) -> Dock {
 }
 
 /// The shell configuration: the viewport in the middle, the scene list and the property grid on
-/// the right, the command line below. `seed` seeds the invocations (see [`ShellConfig::seed`]).
+/// the right, the command line and the timeline below. `seed` seeds the invocations (see [`ShellConfig::seed`]).
 ///
 /// # Errors
 /// None for this layout and menu; their validation errors otherwise.
@@ -196,7 +206,8 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
     };
     let right = split(Axis::Vertical, 0.3, tabs(OUTLINER), tabs(PROPERTIES));
     let top = split(Axis::Horizontal, 0.75, tabs(VIEWPORT), right);
-    let root = split(Axis::Vertical, 0.86, top, tabs(COMMAND_LINE));
+    let below = split(Axis::Horizontal, 0.4, tabs(COMMAND_LINE), tabs(TIMELINE));
+    let root = split(Axis::Vertical, 0.86, top, below);
     let binding = |keys: &str, command: &str| Binding {
         keys: keys.into(),
         command: command.into(),

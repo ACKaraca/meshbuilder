@@ -168,41 +168,85 @@ fn set_key(ctx: &mut Context<'_>, p: SetKey) -> Result<Changed> {
     let snapshot = snapshot(ctx)?;
     for id in &ids {
         let object = SceneObject::of(&snapshot, *id)?;
-        let from = Animation::of(&object)?;
         let shown = p.placements.iter().find(|s| s.id.0 == *id);
-        let mut placement = shown.map_or(object.placement, |s| Placement {
+        let placement = shown.map_or(object.placement, |s| Placement {
             translation: Point3::from(s.translation),
             rotation: Vector3::from(s.rotation),
             scale: Vector3::from(s.scale),
         });
-        if placement.rotation.amax() <= std::f64::consts::PI {
-            let tracks = ROTATION.iter().filter_map(|c| from.tracks.get(c));
-            let before = tracks
-                .filter_map(|t| {
-                    let at = t.keys.partition_point(|k| k.frame < p.frame);
-                    t.keys.get(at.checked_sub(1)?).map(|k| k.frame)
-                })
-                .max();
-            if let Some(before) = before {
-                let near = placement_at(&object, f64::from(before))?.rotation;
-                placement.rotation = nearest_turn(placement.rotation, near);
-            }
-        }
-        let mut to = from.clone();
-        for channel in &wanted {
-            let value = match channel {
-                Channel::Hidden => f64::from(u8::from(object.hidden)),
-                Channel::Fov => {
-                    let camera = Camera::of(&object)?.ok_or_else(|| Error::new(NO_CAMERA))?;
-                    camera.fov.0
-                }
-                _ => channel.of(&placement).unwrap_or_default(),
-            };
-            put(&mut to, *channel, p.frame, value, p.interpolation);
-        }
-        write(ctx, *id, &from, &to)?;
+        key(
+            ctx,
+            *id,
+            &object,
+            p.frame,
+            placement,
+            &wanted,
+            p.interpolation,
+        )?;
     }
     Ok(Changed { objects: ids.len() })
+}
+
+/// Keys `wanted` of `object` at `frame`, where it stands at `placement`.
+fn key(
+    ctx: &mut Context<'_>,
+    id: ObjectId,
+    object: &SceneObject,
+    frame: i32,
+    mut placement: Placement,
+    wanted: &BTreeSet<Channel>,
+    interpolation: Option<Interpolation>,
+) -> Result<()> {
+    let from = Animation::of(object)?;
+    if placement.rotation.amax() <= std::f64::consts::PI {
+        let tracks = ROTATION.iter().filter_map(|c| from.tracks.get(c));
+        let before = tracks
+            .filter_map(|t| {
+                let at = t.keys.partition_point(|k| k.frame < frame);
+                t.keys.get(at.checked_sub(1)?).map(|k| k.frame)
+            })
+            .max();
+        if let Some(before) = before {
+            let near = placement_at(object, f64::from(before))?.rotation;
+            placement.rotation = nearest_turn(placement.rotation, near);
+        }
+    }
+    let mut to = from.clone();
+    for channel in wanted {
+        let value = match channel {
+            Channel::Hidden => f64::from(u8::from(object.hidden)),
+            Channel::Fov => {
+                let camera = Camera::of(object)?.ok_or_else(|| Error::new(NO_CAMERA))?;
+                camera.fov.0
+            }
+            _ => channel.of(&placement).unwrap_or_default(),
+        };
+        put(&mut to, *channel, frame, value, interpolation);
+    }
+    write(ctx, id, &from, &to)
+}
+
+/// Keys the position, the rotation or the scale of the animated `object` at `frame`: those that
+/// `placement` changes there.
+pub(crate) fn key_changes(
+    ctx: &mut Context<'_>,
+    id: ObjectId,
+    object: &SceneObject,
+    frame: i32,
+    placement: &Placement,
+) -> Result<()> {
+    let from = placement_at(object, f64::from(frame))?;
+    // The way over a matrix and back leaves the last digits different.
+    let differs = |channel: &Channel| match (channel.of(&from), channel.of(placement)) {
+        (Some(a), Some(b)) => (a - b).abs() > 1.0e-9,
+        _ => false,
+    };
+    let wanted: BTreeSet<Channel> = [TRANSLATION, ROTATION, SCALE]
+        .into_iter()
+        .filter(|group| group.iter().any(differs))
+        .flatten()
+        .collect();
+    key(ctx, id, object, frame, *placement, &wanted, None)
 }
 
 /// Sets a key that keeps the interpolation of the one it replaces unless `interpolation` is given.

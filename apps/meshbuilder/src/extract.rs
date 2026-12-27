@@ -13,8 +13,10 @@ use arc_gpu::scene::{
     LineItem, LinePath, LineStyle, LineWidth, MeshInstance, MeshItem, RenderItem,
 };
 use arc_mesh::{AttributeKey, Channel, TriMeshBuilder};
+use meshbuilder_model::animation::visible_at;
 use meshbuilder_model::attributes::edge_key;
-use meshbuilder_model::material::{Material, Surface, materials};
+use meshbuilder_model::camera::{Camera, CameraKind};
+use meshbuilder_model::material::{Material, SceneSettings, Surface, materials};
 use meshbuilder_model::modifier::Refers;
 use meshbuilder_model::scene::{self, MATERIAL, MESH, OBJECT, SceneObject};
 use meshbuilder_model::{ComponentId, PolyMesh};
@@ -86,7 +88,8 @@ fn colored(
     out
 }
 
-/// The render data of the scene object `object`; an object without a mesh draws nothing.
+/// The render data of the scene object `object`; a camera and an object without a mesh show as
+/// lines.
 ///
 /// # Errors
 /// The errors of the model for an invalid object or mesh, and those of `arc-mesh`.
@@ -98,11 +101,11 @@ pub fn extract(
 ) -> Result<Extraction> {
     let limits = Limits::DEFAULT;
     let mut extraction = Extraction::default();
-    if !scene::is_visible(snapshot, object.id)? {
+    if !visible_at(snapshot, object.id, f64::from(live.frame()))? {
         return Ok(extraction);
     }
     let Some(mesh) = live.mesh(snapshot, object.id, &limits)? else {
-        return Ok(extraction);
+        return mark(live, snapshot, object, extraction);
     };
     let matrix = live.world_matrix(snapshot, object.id)?;
     let origin = matrix.point(&Point3::origin());
@@ -194,6 +197,64 @@ pub fn extract(
         lines(dots(plain), EDGE, VERTEX_PX);
         lines(dots(picked), PICKED, VERTEX_PX * 1.4);
     }
+    Ok(extraction)
+}
+
+/// Half the size of the cross of an object without a mesh, and how far in front of a camera its
+/// frame is drawn, in meters.
+const CROSS: f64 = 0.25;
+const FRAME: f64 = 0.6;
+/// The color of cameras and of objects without a mesh (sRGB).
+const MARK: [u8; 4] = [245, 200, 90, 255];
+
+/// Adds what stands for an object without a mesh: the frame of a camera, else a cross.
+fn mark(
+    live: &Live,
+    snapshot: &Snapshot,
+    object: &Object,
+    mut extraction: Extraction,
+) -> Result<Extraction> {
+    let own = SceneObject::read(&object.values)?;
+    let paths: Vec<Vec<[f64; 3]>> = if let Some(camera) = Camera::of(&own)? {
+        let (_, settings) = SceneSettings::of(snapshot)?;
+        let aspect = f64::from(settings.width) / f64::from(settings.height.max(1));
+        let (half, back) = match camera.kind {
+            CameraKind::Perspective => ((camera.fov.0 / 2.0).tan() * FRAME, 0.0),
+            CameraKind::Parallel => (camera.height.0 / 2.0, 1.0),
+        };
+        let (x, y) = (half * aspect, half);
+        let corners = [[-x, -y], [x, -y], [x, y], [-x, y]];
+        let ring = corners.iter().chain(corners.first());
+        let mut paths = vec![ring.map(|[x, y]| [*x, *y, -FRAME]).collect()];
+        paths.extend(corners.map(|[x, y]| vec![[x * back, y * back, 0.0], [x, y, -FRAME]]));
+        // The upper side has a tip.
+        let tip = [[-x * 0.4, y * 1.1], [0.0, y * 1.5], [x * 0.4, y * 1.1]];
+        let tip = tip.iter().chain(tip.first());
+        paths.push(tip.map(|[x, y]| [*x, *y, -FRAME]).collect());
+        paths
+    } else {
+        let c = CROSS;
+        vec![
+            vec![[-c, 0.0, 0.0], [c, 0.0, 0.0]],
+            vec![[0.0, -c, 0.0], [0.0, c, 0.0]],
+            vec![[0.0, 0.0, -c], [0.0, 0.0, c]],
+        ]
+    };
+    let matrix = live.world_matrix(snapshot, object.id)?;
+    let origin = matrix.point(&Point3::origin());
+    let path = |points: Vec<[f64; 3]>| LinePath {
+        points: points
+            .into_iter()
+            .map(|p| offset(&origin, &matrix.point(&Point3::from(p))))
+            .collect(),
+        closed: false,
+    };
+    extraction.items.push(RenderItem::Lines(LineItem {
+        origin,
+        paths: paths.into_iter().map(path).collect(),
+        style: LineStyle::round(LineWidth::Screen(PICKED_PX * 0.7)),
+        color: Color::from_srgb8(MARK),
+    }));
     Ok(extraction)
 }
 

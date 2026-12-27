@@ -6,20 +6,28 @@ use arc_app::application::TabId;
 use arc_app::commands::SELECT_SET;
 use arc_app::shell::{Action, Panel, PanelContext};
 use arc_base::ObjectId;
+use arc_base::math::{Point3, Vector3};
 use arc_doc::Snapshot;
 use arc_ui::controls::{empty_state, primary_button, section_header};
 use arc_ui::egui::{self, Key, ScrollArea, Ui};
 use arc_ui::{Intent, LineAction, TreeCommands, TreeItem, TreeSource, TreeView};
 use arc_ui::{matches_filter, resolve};
+use meshbuilder_commands::animation::SET_KEY;
 use meshbuilder_commands::modifier::{Kind, modifier_kinds};
 use meshbuilder_commands::object::{PARENT, SET, SET_FIELD};
+use meshbuilder_commands::scene::{SET_CAMERA, SET_SCENE, camera_schema, scene_schema};
 use meshbuilder_commands::shapes::shape_of;
+use meshbuilder_model::animation::{is_animated, placement_at};
+use meshbuilder_model::camera::Camera;
+use meshbuilder_model::material::SceneSettings;
 use meshbuilder_model::scene::{self, SceneObject};
+use meshbuilder_model::transform::Placement;
 use serde_json::{Map, Value, json};
 
 use crate::form::{Fields, Number, Unit, label, row, vector};
 use crate::live::{Live, Request};
 use crate::modifiers;
+use crate::playing::shown_at;
 
 struct Message {
     message_id: &'static str,
@@ -33,6 +41,12 @@ const LEAVE: Message = Message {
 };
 const OBJECT_SECTION: Message = Message {
     message_id: "mb-ui-section-object",
+};
+const CAMERA_SECTION: Message = Message {
+    message_id: "mb-ui-section-camera",
+};
+const SCENE_SECTION: Message = Message {
+    message_id: "mb-ui-section-scene",
 };
 const NOTHING: Message = Message {
     message_id: "mb-ui-nothing-selected",
@@ -280,7 +294,17 @@ impl PropertiesPanel {
                 cx.actions.push(set(id, field, now.into()));
             }
         }
-        let place = &object.placement;
+        // An object with keys stands where the shown frame has it, and an edit makes a key there.
+        let frame = self.live.frame();
+        let place = placement_at(object, f64::from(frame)).unwrap_or(object.placement);
+        let animated = is_animated(object);
+        let key = |to: Placement, channels: &str| {
+            let intent = Intent::new(SET_KEY)
+                .with("frame", frame)
+                .with("placements", vec![shown_at(id, &to)])
+                .with("channels", vec![channels]);
+            Action::Line(LineAction::Invoke(intent))
+        };
         let at = [
             place.translation.x,
             place.translation.y,
@@ -291,7 +315,16 @@ impl PropertiesPanel {
             vector(ui, &shown, at, Number::of(Unit::Length), separator, false)
         });
         if let Some(new) = new {
-            cx.actions.push(set(id, "translation", json!(new)));
+            let translation = Point3::from(new);
+            cx.actions.push(if animated {
+                let to = Placement {
+                    translation,
+                    ..place
+                };
+                key(to, "translation")
+            } else {
+                set(id, "translation", json!(new))
+            });
         }
         let parts = [
             ("rotation", Unit::Angle, place.rotation),
@@ -303,6 +336,17 @@ impl PropertiesPanel {
             let new = row(ui, &shown, |ui| {
                 vector(ui, &shown, now, Number::of(unit), separator, false)
             });
+            if let (Some(new), true) = (new, animated) {
+                let mut to = place;
+                let part = if field == "scale" {
+                    &mut to.scale
+                } else {
+                    &mut to.rotation
+                };
+                *part = Vector3::from(new);
+                cx.actions.push(key(to, field));
+                continue;
+            }
             let axes = ["x", "y", "z"]
                 .iter()
                 .zip(now.iter().zip(new.iter().flatten()));
@@ -341,6 +385,62 @@ fn shape(
     ui.separator();
 }
 
+/// The settings of a camera.
+fn camera(ui: &mut Ui, cx: &mut PanelContext<'_>, id: ObjectId, object: &SceneObject) {
+    let Ok(Some(camera)) = Camera::of(object) else {
+        return;
+    };
+    let title = resolve(cx.localize, CAMERA_SECTION.message_id, &[]);
+    let changed = settings_of(
+        ui,
+        cx,
+        &title,
+        &camera_schema(),
+        serde_json::to_value(&camera),
+    );
+    if let Some(change) = changed {
+        let intent = Intent::new(SET_CAMERA).with("id", id.to_string());
+        let line = LineAction::Invoke(intent.with("settings", change));
+        cx.actions.push(Action::Line(line));
+    }
+}
+
+/// The settings of the scene, shown while nothing is selected.
+fn scene_settings(ui: &mut Ui, cx: &mut PanelContext<'_>, snapshot: &Snapshot) {
+    let Ok((_, settings)) = SceneSettings::of(snapshot) else {
+        return;
+    };
+    let title = resolve(cx.localize, SCENE_SECTION.message_id, &[]);
+    if let Some(change) = settings_of(
+        ui,
+        cx,
+        &title,
+        &scene_schema(),
+        serde_json::to_value(&settings),
+    ) {
+        let intent = Intent::new(SET_SCENE).with("settings", change);
+        cx.actions.push(Action::Line(LineAction::Invoke(intent)));
+    }
+}
+
+/// The fields of `settings` below `title`: the one that was changed.
+fn settings_of(
+    ui: &mut Ui,
+    cx: &PanelContext<'_>,
+    title: &str,
+    schema: &Value,
+    settings: Result<Value, serde_json::Error>,
+) -> Option<Map<String, Value>> {
+    let Ok(Value::Object(settings)) = settings else {
+        return None;
+    };
+    section_header(ui, title, None);
+    let fields = Fields::of(cx, false);
+    let changed = ui.push_id(title, |ui| fields.show(ui, schema, &settings));
+    ui.separator();
+    changed.inner.map(|change| Map::from_iter([change]))
+}
+
 impl Panel for PropertiesPanel {
     fn show(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
         self.live.set_text_focus(ui.ctx().text_edit_focused());
@@ -365,6 +465,7 @@ impl Panel for PropertiesPanel {
                 let object =
                     selected.and_then(|id| Some((id, SceneObject::of(&snapshot, id).ok()?)));
                 let Some((id, object)) = object else {
+                    scene_settings(ui, cx, &snapshot);
                     let text = |message: &Message| resolve(cx.localize, message.message_id, &[]);
                     empty_state(ui, &text(&NOTHING), text(&NOTHING_HINT));
                     return;
@@ -374,6 +475,7 @@ impl Panel for PropertiesPanel {
                     if !self.live.form().is_some_and(|form| form.running) {
                         shape(ui, cx, &snapshot, id, &object);
                         modifiers::show(ui, cx, &snapshot, id, &object, &self.kinds);
+                        camera(ui, cx, id, &object);
                     }
                     self.object(ui, cx, id, &object);
                 });
