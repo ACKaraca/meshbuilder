@@ -17,3 +17,4 @@ mb-io-faces-skipped = { $name } nesnesinin alanı olmayan ya da iki kez verilen 
 mb-io-attributes-dropped = { $name } nesnesinin malzemesi ya da normal ve renk gibi { $count } nokta verisi alınmadı.
 mb-io-import-mesh = Mesh içe aktar
 mb-io-import-mesh-description = OBJ, STL, PLY ya da glTF dosyasından nesneler oluşturur ve değişen ya da alınmayanları bildirir.
+mb-io-modifier-skipped = { $name } nesnesinin { $count } değiştiricisi kullanılamadı ve atlandı.

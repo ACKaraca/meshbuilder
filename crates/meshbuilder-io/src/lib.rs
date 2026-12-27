@@ -1,8 +1,8 @@
 //! The format mapping of MeshBuilder: scene objects to OBJ and STL files, and
 //! OBJ, STL, PLY and glTF files to scene objects ([`import`]).
 //!
-//! [`export_mesh`] places the mesh of every wanted object in document coordinates, turns its
-//! faces into triangles and hands them to the writers of `arc-io-mesh`. What the format cannot
+//! [`export_mesh`] places the mesh of every wanted object, after its modifiers, in document
+//! coordinates, turns its faces into triangles and hands them to the writers of `arc-io-mesh`. What the format cannot
 //! hold is counted in the loss report. The command [`EXPORT_MESH`] writes the file.
 
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
@@ -89,6 +89,12 @@ const PARAMETERS_DROPPED: Reason = Reason {
     outcome: Outcome::Dropped,
     severity: Severity::Info,
     message_id: "mb-io-parameters-dropped",
+};
+const MODIFIER_SKIPPED: Reason = Reason {
+    code: "mb.io.modifier_skipped",
+    outcome: Outcome::Dropped,
+    severity: Severity::Warning,
+    message_id: "mb-io-modifier-skipped",
 };
 
 /// The format of a mesh file.
@@ -187,8 +193,12 @@ pub fn export_mesh(
             continue;
         };
         let data = MeshData::of(snapshot, mesh_id, limits)?;
-        let is_primitive = matches!(data, MeshData::Primitive(_));
-        let mesh = data.mesh(mesh_id, limits)?;
+        let has_parameters =
+            !matches!(data, MeshData::Edited(_)) || object.modifiers.iter().any(|m| m.enabled);
+        let Some(drawn) = scene::evaluated(snapshot, id, limits)? else {
+            continue;
+        };
+        let mesh = &drawn.mesh;
         let placed = mesh.to_triangles(&scene::world_matrix(snapshot, id)?, limits)?;
         triangles = triangles.saturating_add(placed.triangle_count());
         let polygons = mesh.faces().iter().filter(|(_, c)| c.len() > 3).count();
@@ -204,7 +214,13 @@ pub fn export_mesh(
             PARAMETERS_DROPPED,
             id,
             object.name.clone(),
-            usize::from(is_primitive),
+            usize::from(has_parameters),
+        ));
+        losses.push((
+            MODIFIER_SKIPPED,
+            id,
+            object.name.clone(),
+            drawn.problems.len(),
         ));
         meshes.meshes.push(MeshPart {
             name: object.name,

@@ -10,9 +10,11 @@ use arc_base::{Limits, ObjectId};
 use arc_command::UndoBehavior;
 use arc_doc::compare;
 use common::{Env, id};
+use meshbuilder_commands::combine::{BOOLEAN, JOIN, SEPARATE};
 use meshbuilder_commands::mesh::{
     DELETE_COMPONENTS, EXTRUDE, FACES, INSET, LOOP, MERGE, MOVE, ROTATE, SCALE, SUBDIVIDE,
 };
+use meshbuilder_commands::modifier::{ADD, APPLY, COPY, ENABLE, REMOVE, REORDER, SET};
 use meshbuilder_commands::object::{
     CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, PARENT, ROTATE_OBJECTS, SCALE_OBJECTS,
     SET_FIELD, TRANSFORM,
@@ -39,6 +41,7 @@ fn count(env: &Env, key: &str) -> usize {
 
 /// PB-05: every undoable command has a case here, and undo and redo give identical documents.
 #[test]
+#[allow(clippy::too_many_lines, reason = "a list")]
 fn undo_and_redo_restore_every_command_exactly() {
     let mut env = Env::new();
     let a = env.run(CREATE, json!({"shape": "box"}));
@@ -50,6 +53,11 @@ fn undo_and_redo_restore_every_command_exactly() {
     let edge = mesh.edges().all[0].map(|v| mesh.vertices()[v as usize].0.to_string());
     let file = env.dir.join("scene.obj");
     env.run(EXPORT_MESH, json!({"path": file}));
+    // A shared mesh with modifiers, and a body that overlaps it.
+    let c = env.run(CREATE, json!({"shape": "box", "position": [0.5, 0.5, 0.5]}));
+    env.run(INSTANCE, json!({"id": c["id"], "offset": [9, 0, 0]}));
+    env.run(ADD, json!({"id": c["id"], "kind": "twist"}));
+    env.run(ADD, json!({"id": c["id"], "kind": "triangulate"}));
     let cases = [
         (IMPORT_MESH, json!({"path": file})),
         (CREATE, json!({"shape": "cylinder"})),
@@ -101,6 +109,19 @@ fn undo_and_redo_restore_every_command_exactly() {
         ),
         (DUPLICATE, json!({"objects": [a["id"], b["id"]]})),
         (DELETE, json!({"objects": [a["id"]]})),
+        (ADD, json!({"id": a["id"], "kind": "array"})),
+        (
+            SET,
+            json!({"id": c["id"], "index": 0, "settings": {"angle": 1}}),
+        ),
+        (REMOVE, json!({"id": c["id"], "index": 0})),
+        (REORDER, json!({"id": c["id"], "index": 0, "to": 1})),
+        (ENABLE, json!({"id": c["id"], "index": 0, "enabled": false})),
+        (APPLY, json!({"id": c["id"], "index": 0})),
+        (COPY, json!({"id": c["id"], "objects": [a["id"], b["id"]]})),
+        (BOOLEAN, json!({"id": c["id"], "objects": [a["id"]]})),
+        (JOIN, json!({"id": c["id"], "objects": [a["id"]]})),
+        (SEPARATE, json!({"id": a["id"], "faces": [face]})),
     ];
     let undoable: Vec<String> = env
         .commands
@@ -401,6 +422,11 @@ fn values_that_do_not_fit_are_refused() {
             SET_FIELD,
             set(object, "translation", json!([1, 2])),
             "mb.cmd.field_value",
+        ),
+        (
+            SET_FIELD,
+            set(object, "modifiers", json!("[]")),
+            "mb.cmd.field_not_editable",
         ),
         (
             SET_FIELD,

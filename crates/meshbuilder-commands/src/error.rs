@@ -53,6 +53,30 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "mb-cmd-field-value",
     };
+    /// The object has no modifier at the wanted place.
+    pub const NO_MODIFIER: ErrorCode = ErrorCode {
+        code: "mb.cmd.no_modifier",
+        category: Category::InvalidInput,
+        message_id: "mb-cmd-no-modifier",
+    };
+    /// The command needs a second object.
+    pub const NO_OTHER_OBJECT: ErrorCode = ErrorCode {
+        code: "mb.cmd.no_other_object",
+        category: Category::InvalidInput,
+        message_id: "mb-cmd-no-other-object",
+    };
+    /// The mesh would not come apart.
+    pub const ONE_PART: ErrorCode = ErrorCode {
+        code: "mb.cmd.one_part",
+        category: Category::Conflict,
+        message_id: "mb-cmd-one-part",
+    };
+    /// The mesh has more parts than the argument `max`.
+    pub const TOO_MANY_PARTS: ErrorCode = ErrorCode {
+        code: "mb.cmd.too_many_parts",
+        category: Category::LimitExceeded,
+        message_id: "mb-cmd-too-many-parts",
+    };
 
     /// Every code of this crate.
     pub const ALL: &[ErrorCode] = &[
@@ -64,6 +88,10 @@ pub mod codes {
         NOT_ONE_OBJECT,
         FIELD_NOT_EDITABLE,
         FIELD_VALUE,
+        NO_MODIFIER,
+        NO_OTHER_OBJECT,
+        ONE_PART,
+        TOO_MANY_PARTS,
     ];
 }
 

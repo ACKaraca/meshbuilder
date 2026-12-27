@@ -1,5 +1,5 @@
 //! The command set of MeshBuilder: primitives and scene objects ([`object`]) and polygon
-//! operations ([`mesh`]), with the export command of `meshbuilder-io`.
+//! operations ([`mesh`]), modifiers ([`modifier`]) and whole bodies ([`combine`]), with the export command of `meshbuilder-io`.
 //!
 //! Every change of a document is one of these commands in one transaction. [`product`] bundles
 //! the types and the commands for the headless runner of `arc-command`.
@@ -15,8 +15,29 @@ use meshbuilder_model::operation::parse_quantity;
 use schemars::JsonSchema;
 use serde::Serialize;
 
+/// Registers an undoable command with its name, its description and an example.
+macro_rules! command {
+    ($registry:ident, $id:expr, message_id: $label:literal, message_id: $description:literal, $run:expr, $example:tt) => {
+        crate::edit(
+            $registry,
+            arc_command::CommandSpec::new(
+                $id,
+                crate::Message { message_id: $label }.message_id,
+                crate::Message {
+                    message_id: $description,
+                }
+                .message_id,
+                $run,
+            )
+            .with_example(serde_json::json!($example)),
+        )
+    };
+}
+
+pub mod combine;
 pub mod error;
 pub mod mesh;
+pub mod modifier;
 pub mod object;
 pub mod tool;
 pub mod tools;
@@ -83,6 +104,8 @@ pub fn registry() -> Result<Registry> {
     let mut registry = Registry::new();
     object::register(&mut registry)?;
     mesh::register(&mut registry)?;
+    modifier::register(&mut registry)?;
+    combine::register(&mut registry)?;
     meshbuilder_io::register(&mut registry)?;
     Ok(registry)
 }

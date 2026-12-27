@@ -16,3 +16,4 @@ mb-io-faces-skipped = { $count } faces of { $name } without an area or given twi
 mb-io-attributes-dropped = { $name } lost its material or { $count } sets of values at the vertices, such as normals and colors.
 mb-io-import-mesh = Import mesh
 mb-io-import-mesh-description = Creates objects from an OBJ, STL, PLY or glTF file and reports what was changed or left out.
+mb-io-modifier-skipped = { $count } modifiers of { $name } could not be used and were left out.

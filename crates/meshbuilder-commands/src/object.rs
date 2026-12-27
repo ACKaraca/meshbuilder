@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arc_base::math::{Point3, Vector3};
-use arc_base::{Dimension, Error, ObjectId, Quantity, Result, Tolerance};
+use arc_base::{Dimension, Error, Limits, ObjectId, Quantity, Result, Tolerance};
 use arc_command::{CommandSpec, Context, IdParam, QuantityParam, Registry};
 use arc_doc::{FieldPath, Header, Snapshot, Txn, TypeKey, Value, ValueType};
 use meshbuilder_model::edit::middle;
@@ -103,14 +103,14 @@ pub struct Created {
 }
 
 /// Selects `ids` now, and again when the command is undone and redone.
-fn choose(ctx: &mut Context<'_>, ids: Vec<ObjectId>) -> Result<()> {
+pub(crate) fn choose(ctx: &mut Context<'_>, ids: Vec<ObjectId>) -> Result<()> {
     ctx.set_selection(ids.clone())?;
     ctx.set_selection_after(ids);
     Ok(())
 }
 
 /// Creates a scene object below `parent` and selects it.
-fn create_object(
+pub(crate) fn create_object(
     ctx: &mut Context<'_>,
     parent: Option<ObjectId>,
     mut object: SceneObject,
@@ -307,9 +307,17 @@ pub struct Parent {
 }
 
 fn parent(ctx: &mut Context<'_>, p: Parent) -> Result<()> {
-    let id = p.id.0;
     let parent = p.parent.map(|parent| parent.0);
-    let txn = ctx.txn()?;
+    place_below(ctx.txn()?, p.id.0, parent, p.keep_world)
+}
+
+/// Puts `id` below `parent`; with `keep_world` it stays where it is in the scene.
+pub(crate) fn place_below(
+    txn: &mut Txn,
+    id: ObjectId,
+    parent: Option<ObjectId>,
+    keep_world: bool,
+) -> Result<()> {
     let object = SceneObject::of(txn.snapshot(), id)?;
     let world = scene::world_matrix(txn.snapshot(), id)?;
     txn.relink(id, parent)?;
@@ -317,7 +325,7 @@ fn parent(ctx: &mut Context<'_>, p: Parent) -> Result<()> {
     for below in scene::with_descendants(txn.snapshot(), [id])? {
         scene::ancestors(txn.snapshot(), below)?;
     }
-    if p.keep_world {
+    if keep_world {
         let local = match parent {
             Some(parent) => scene::world_matrix(txn.snapshot(), parent)?
                 .inverse()?
@@ -366,7 +374,8 @@ fn field_value(
 ) -> Result<Value> {
     let read = || -> Option<Result<Value>> {
         Some(Ok(match value_type {
-            ValueType::String => Value::String(json.as_str()?.to_owned()),
+            // The other texts are JSON that their own commands write.
+            ValueType::String if field == "name" => Value::String(json.as_str()?.to_owned()),
             ValueType::Bool => Value::Bool(json.as_bool()?),
             ValueType::F64 => Value::F64(json.as_f64()?),
             ValueType::I64 => Value::I64(json.as_i64()?),
@@ -624,6 +633,19 @@ fn duplicate(ctx: &mut Context<'_>, p: Duplicate) -> Result<Duplicated> {
         let parent = parent.map(|p| copies.get(&p).copied().unwrap_or(p));
         copies.insert(id, create_object(ctx, parent, object)?);
     }
+    // The modifiers of the copies refer to the copies of what was copied with them.
+    for copy in copies.values() {
+        let txn = ctx.txn()?;
+        let Ok(mut object) = SceneObject::of(txn.snapshot(), *copy) else {
+            continue; // A mesh.
+        };
+        for modifier in &mut object.modifiers {
+            if let Some(reference) = modifier.kind.settings_mut().reference() {
+                reference.0 = copies.get(&reference.0).copied().unwrap_or(reference.0);
+            }
+        }
+        write_object(txn, *copy, &object)?;
+    }
     let made: Vec<ObjectId> = roots
         .iter()
         .filter_map(|r| copies.get(r).copied())
@@ -656,6 +678,15 @@ fn delete(ctx: &mut Context<'_>, p: Delete) -> Result<Changed> {
     let doomed: BTreeSet<ObjectId> = scene::with_descendants(&snapshot, roots)?
         .into_iter()
         .collect();
+    remove(txn, &doomed, &limits)?;
+    Ok(Changed {
+        objects: doomed.len(),
+    })
+}
+
+/// Deletes `doomed`, below which no other object stands, and the meshes no other object uses.
+pub(crate) fn remove(txn: &mut Txn, doomed: &BTreeSet<ObjectId>, limits: &Limits) -> Result<()> {
+    let snapshot = txn.snapshot().clone();
     let mut unused = BTreeSet::new();
     let mut used = BTreeSet::new();
     for id in scene::objects(&snapshot)?.into_keys() {
@@ -671,20 +702,27 @@ fn delete(ctx: &mut Context<'_>, p: Delete) -> Result<Changed> {
     for id in doomed.iter().chain(unused.difference(&used)) {
         txn.delete(*id)?;
     }
-    txn.apply_delete_rules(&limits)?;
-    Ok(Changed {
-        objects: doomed.len(),
-    })
+    txn.apply_delete_rules(limits)?;
+    Ok(())
 }
 
 /// Writes `data` over the content of the mesh object `id`.
 pub(crate) fn write_mesh(txn: &mut Txn, id: ObjectId, data: &MeshData) -> Result<()> {
+    write(txn, id, &scene::MESH_FIELDS, data.values())
+}
+
+/// Writes `object` over the content of the scene object `id`.
+pub(crate) fn write_object(txn: &mut Txn, id: ObjectId, object: &SceneObject) -> Result<()> {
+    write(txn, id, &OBJECT_FIELDS, object.values())
+}
+
+/// Writes the `values` of `fields` that `id` does not have yet.
+fn write(txn: &mut Txn, id: ObjectId, fields: &[&str], values: Vec<Option<Value>>) -> Result<()> {
     let snapshot = txn.snapshot();
     let old = snapshot.get(snapshot.resolve(id)?)?.values.clone();
-    for (field, (old, new)) in scene::MESH_FIELDS
-        .iter()
-        .zip(old.into_iter().zip(data.values()))
-    {
+    // An object of an earlier version has fewer fields.
+    let old = old.into_iter().chain(std::iter::repeat(None));
+    for (field, (old, new)) in fields.iter().zip(old.zip(values)) {
         if old != new {
             txn.modify(id, FieldPath::new(*field), new)?;
         }
