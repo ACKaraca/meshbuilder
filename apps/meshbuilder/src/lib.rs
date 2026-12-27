@@ -17,7 +17,7 @@ use arc_ui::{Axis, Binding, Dock, DockLayout, Menu, MenuItem};
 use meshbuilder_commands::object::{DELETE, DUPLICATE};
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::scene::OBJECT;
-use meshbuilder_ui::interaction::MeshInteraction;
+use meshbuilder_ui::interaction::{MeshInteraction, Names};
 use meshbuilder_ui::live::Live;
 use meshbuilder_ui::panels::{OutlinerPanel, PropertiesPanel};
 
@@ -135,7 +135,14 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
     })?;
     builder.extraction_dependents(extract::dependents);
     let commands = meshbuilder_commands::registry()?;
-    builder.interaction(move || Box::new(MeshInteraction::new(commands.clone(), live.clone())));
+    // The identifier itself is a readable name when a catalog does not load.
+    let names: Names = |language, id| {
+        localizer(&[language.to_owned()]).map_or_else(|_| id.to_owned(), |l| l.format(id, &[]).text)
+    };
+    builder.interaction(move || {
+        let controller = MeshInteraction::new(commands.clone(), live.clone(), names);
+        Box::new(controller)
+    });
     let filter = |label: &Message, extension: &str| PathFilter {
         message_id: label.message_id.into(),
         extensions: vec![extension.into()],

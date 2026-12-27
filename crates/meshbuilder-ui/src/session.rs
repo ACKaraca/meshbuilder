@@ -29,6 +29,7 @@ use crate::pick::Pointer;
 
 /// What a tool works on.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant, reason = "one session runs at a time")]
 pub(crate) enum Subject {
     /// Components of the mesh of an object.
     Mesh {

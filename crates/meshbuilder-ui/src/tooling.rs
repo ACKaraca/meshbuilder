@@ -12,6 +12,7 @@ use arc_command::{Invocation, Invoker, Outcome, Roots};
 use arc_ui::Intent;
 use meshbuilder_commands::mesh::DELETE_COMPONENTS;
 use meshbuilder_commands::object::{CREATE, DELETE, DUPLICATE};
+use meshbuilder_commands::shapes::shapes;
 use meshbuilder_commands::tool::{Picked, Tool};
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::operation::{Drag, Selection, Takes};
@@ -370,9 +371,18 @@ impl MeshInteraction {
         &mut self,
         cx: &InteractionContext<'_>,
         command: &str,
-        params: Map<String, Value>,
+        mut params: Map<String, Value>,
     ) -> Result<Outcome> {
         self.last = None;
+        if command == CREATE
+            && !params.contains_key("name")
+            && let Some(shape) = params.get("shape").and_then(Value::as_str)
+            && let Some(shape) = shapes().into_iter().find(|s| s.name == shape)
+        {
+            // A person reads the name in the language of the window.
+            let name = (self.names)(cx.language(), shape.label);
+            params.insert("name".into(), name.into());
+        }
         let mut invocation = Invocation::new(command, Value::Object(params));
         invocation.seed = seed();
         let first = command == CREATE && {

@@ -121,6 +121,9 @@ pub const DISPLAYS: [(Display, &str); 4] = [
     (Display::XRay, "display.xray"),
 ];
 
+/// The text of a message identifier in a language.
+pub type Names = fn(&str, &str) -> String;
+
 /// How a drag snaps: the text that switches it and its label.
 const SNAPS: [(Snap, &str, Message); 2] = [
     (
@@ -238,6 +241,7 @@ pub struct MeshInteraction {
     /// The command of the key, started at the end of the frame.
     next: Option<Intent>,
     handles: Verb,
+    pub(crate) names: Names,
     pub(crate) snap: Snap,
     pub(crate) own_axes: bool,
     overlays: Vec<ProductOverlay>,
@@ -252,10 +256,11 @@ pub struct MeshInteraction {
 
 impl MeshInteraction {
     /// A controller in object mode that runs the commands of `registry` and shows what is not in
-    /// the document through `live`.
+    /// the document through `live`. New objects get their names from `names`.
     #[must_use]
-    pub fn new(registry: Registry, live: Live) -> Self {
+    pub fn new(registry: Registry, live: Live, names: Names) -> Self {
         Self {
+            names,
             registry,
             tools: tools(),
             live,
