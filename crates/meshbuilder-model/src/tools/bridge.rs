@@ -7,23 +7,27 @@ use arc_base::{Error, Limits, Result, Tolerance};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::inset::InsetFaces;
 use super::outline::{Parts, check_room, check_shared};
 use crate::edit::{Edit, Links, middle};
 use crate::error::codes;
 use crate::identity::Inputs;
 use crate::mesh::{PolyMesh, newell, sides};
-use crate::operation::{Changed, Operation, Selection, Takes};
+use crate::operation::{Changed, Length, Operation, Selection, Takes};
 use crate::transform::Matrix;
 
 /// The most bands of faces between the two ends.
 const MAX_SEGMENTS: u32 = 64;
 /// How many places along a loop are compared to find how two loops face each other.
 const SAMPLES: usize = 64;
+/// How often the frame around a hole is halved until it fits the picked faces.
+const MAX_HALVINGS: usize = 10;
 
 /// Joins two picked groups of faces, or two rows of border edges, with side faces. The picked
 /// faces go, so two faces on opposite sides of a body become a hole through it. The two ends
-/// may have different numbers of edges; triangles make up for the difference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// may have different numbers of edges; triangles make up for the difference. Faces that take up a
+/// whole side of the body keep a frame, so the hole through it has walls.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Bridge {
     /// How many faces lie one behind the other on the way.
@@ -33,6 +37,9 @@ pub struct Bridge {
     /// edges that are not closed.
     #[schemars(range(min = -1000, max = 1000))]
     pub twist: i32,
+    /// How thick the walls around the hole are where the picked faces reach the sides of the
+    /// body; thinner when the faces are too small for that.
+    pub thickness: Length,
 }
 
 impl Default for Bridge {
@@ -40,6 +47,7 @@ impl Default for Bridge {
         Self {
             segments: 1,
             twist: 0,
+            thickness: Length(0.1),
         }
     }
 }
@@ -56,6 +64,39 @@ impl Operation for Bridge {
     const TAKES: Takes = Takes::Edges;
 
     fn apply(
+        &self,
+        mesh: &PolyMesh,
+        picked: &Selection,
+        operation: u128,
+        limits: &Limits,
+    ) -> Result<Changed> {
+        let joined = self.join(mesh, picked, operation, limits);
+        let touches = |e: &Error| e.code() == codes::BRIDGE_TOUCHES.code;
+        if picked.faces.is_empty() || !joined.as_ref().is_err_and(touches) {
+            return joined;
+        }
+        // Walls from outline to outline would lie on the sides of the body: leave a frame.
+        let mut frame = InsetFaces {
+            distance: self.thickness,
+            clamp: false,
+            ..InsetFaces::default()
+        };
+        let mut framed = frame.apply(mesh, picked, operation, limits);
+        let large = |e: &Error| e.code() == codes::INSET_TOO_LARGE.code;
+        for _ in 0..MAX_HALVINGS {
+            if !framed.as_ref().is_err_and(large) {
+                break;
+            }
+            frame.distance.0 /= 2.0;
+            framed = frame.apply(mesh, picked, operation, limits);
+        }
+        self.join(&framed?.mesh, picked, operation, limits)
+    }
+}
+
+impl Bridge {
+    /// The bridge between the ends as they are picked.
+    fn join(
         &self,
         mesh: &PolyMesh,
         picked: &Selection,
@@ -301,7 +342,6 @@ fn alignment(mesh: &PolyMesh, long: &End, short: &End, beside: &impl Fn(usize) -
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
-    use super::super::inset::InsetFaces;
     use super::super::remove::Delete;
     use super::super::testing::{
         LIMITS, assert_near, counts, cube, edges, facing, polygons, refused, run, sheet, volume,
@@ -317,16 +357,28 @@ mod tests {
     fn two_opposite_faces_become_a_hole_through_the_box() {
         let cube = cube();
         let ends = faces(&cube, &[[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]]);
-        // Whole sides would leave walls without thickness.
-        let code = refused(&Bridge::default(), &cube, &ends);
-        assert_eq!(code, "mb.model.bridge_touches");
+        // Whole sides keep a frame, a thinner one where the wanted one does not fit.
+        for (thickness, wall) in [(0.1, 0.1), (0.5, 0.5), (1.5, 0.75)] {
+            let bridge = Bridge {
+                thickness: Length(thickness),
+                ..Bridge::default()
+            };
+            let out = run(&bridge, &cube, &ends);
+            assert_eq!(counts(&out.mesh), (16, 4 + 8 + 4, 0));
+            let hole = 2.0 - 2.0 * wall;
+            assert_near(volume(&out.mesh), 8.0 - 2.0 * hole * hole);
+            assert_eq!(out.picked.faces.len(), 4);
+        }
         let inset = InsetFaces {
-            distance: crate::operation::Length(0.5),
+            distance: Length(0.5),
             ..InsetFaces::default()
         };
         let frame = run(&inset, &cube, &ends).mesh;
         for segments in [1, 3] {
-            let bridge = Bridge { segments, twist: 0 };
+            let bridge = Bridge {
+                segments,
+                ..Bridge::default()
+            };
             let out = run(&bridge, &frame, &ends);
             assert_near(volume(&out.mesh), 8.0 - 2.0);
             assert_eq!(out.picked.faces.len(), 4 * segments as usize);
@@ -335,6 +387,7 @@ mod tests {
         let twisted = Bridge {
             segments: 8,
             twist: 1,
+            ..Bridge::default()
         };
         assert!(volume(&run(&twisted, &frame, &ends).mesh) > 6.0);
     }
@@ -402,7 +455,7 @@ mod tests {
             let out = run(
                 &Bridge {
                     segments: 2,
-                    twist: 0,
+                    ..Bridge::default()
                 },
                 &both,
                 &ends,
@@ -440,7 +493,7 @@ mod tests {
         let out = run(
             &Bridge {
                 segments: 3,
-                twist: 0,
+                ..Bridge::default()
             },
             &open,
             &rows,

@@ -15,6 +15,11 @@ use crate::identity::{ComponentId, Inputs};
 use crate::mesh::{PolyMesh, sides};
 use crate::operation::{Changed, Drag, Length, Operation, Selection, Takes};
 
+/// How much of the widest inset that fits the clamp allows, so that no side shrinks to a point.
+const FULL: f64 = 0.999;
+/// How often a clamped distance is halved for outlines that would cross themselves.
+const MAX_HALVINGS: usize = 10;
+
 /// Moves the outline of the picked faces inward, every side by the same distance, and fills the
 /// border with one quadrilateral per side. Neighboring faces shrink as one region; on a closed
 /// surface, which has no outline, each face shrinks on its own.
@@ -27,6 +32,8 @@ pub struct InsetFaces {
     pub depth: Length,
     /// Every face shrinks on its own instead of with its neighbors.
     pub individual: bool,
+    /// Limits the distance so that no face vanishes.
+    pub clamp: bool,
 }
 
 impl Default for InsetFaces {
@@ -35,6 +42,7 @@ impl Default for InsetFaces {
             distance: Length(0.1),
             depth: Length(0.0),
             individual: false,
+            clamp: true,
         }
     }
 }
@@ -72,7 +80,7 @@ impl Operation for InsetFaces {
             self.individual || !region(f).is_some_and(|r| outlined.contains(r))
         });
         let mut edit = Edit::new(mesh, operation);
-        let after = place(&mut edit, &selected, &parts, distance, self.depth.0)?;
+        let after = place(&mut edit, &selected, &parts, self)?;
         for (index, (id, corners)) in rings() {
             let part = |v: u32| parts.corner.get(&(index, v)).copied().unwrap_or(index);
             let after = |v: u32| after.get(&(v, part(v))).copied().unwrap_or(v);
@@ -109,9 +117,9 @@ fn place(
     edit: &mut Edit<'_>,
     selected: &BTreeSet<usize>,
     parts: &Parts,
-    distance: f64,
-    depth: f64,
+    settings: &InsetFaces,
 ) -> Result<HashMap<(u32, usize), u32>> {
+    let (mut distance, depth) = (settings.distance.0, settings.depth.0);
     let mesh = edit.source();
     let faces = || {
         let faces = selected.iter();
@@ -140,11 +148,20 @@ fn place(
     let mut ways: BTreeMap<(u32, usize), Vector3> = BTreeMap::new();
     for ((v, part), corner) in &corners {
         if !corner.inward.is_empty() {
-            let way = corner.way(*v, &|v| edit.position(v)) * distance;
+            let way = corner.way(*v, &|v| edit.position(v));
             ways.insert((*v, *part), way);
         }
     }
-    check(mesh, faces(), parts, &ways)?;
+    if settings.clamp {
+        distance = distance.min(widest(mesh, faces(), parts, &ways) * FULL);
+        for _ in 0..MAX_HALVINGS {
+            if check(mesh, faces(), parts, &ways, distance).is_ok() {
+                break;
+            }
+            distance /= 2.0;
+        }
+    }
+    check(mesh, faces(), parts, &ways, distance)?;
     let held: HashSet<u32> = {
         let others = mesh.faces().iter().enumerate();
         let others = others.filter(|(index, _)| !selected.contains(index));
@@ -163,7 +180,7 @@ fn place(
             offset(&corner.normals) * depth
         };
         let way = ways.get(at);
-        let target = edit.position(v) + way.copied().unwrap_or_default() + lift;
+        let target = edit.position(v) + way.copied().unwrap_or_default() * distance + lift;
         if way.is_some() || depth != 0.0 && held.contains(&v) {
             let face = mesh.faces().get(part).map_or(ComponentId(0), |(id, _)| *id);
             let from = [face, edit.vertex_id(v)];
@@ -197,6 +214,34 @@ impl Corner {
     }
 }
 
+/// The greatest distance at which no side of a face turns around, for the `ways` of a distance of
+/// 1.
+fn widest<'a>(
+    mesh: &PolyMesh,
+    faces: impl Iterator<Item = (usize, &'a (ComponentId, Vec<u32>))>,
+    parts: &Parts,
+    ways: &BTreeMap<(u32, usize), Vector3>,
+) -> f64 {
+    let mut widest = f64::INFINITY;
+    for (index, (_, corners)) in faces {
+        for side in sides(corners) {
+            let way = |v: u32| {
+                let part = parts.corner.get(&(index, v))?;
+                ways.get(&(v, *part)).copied()
+            };
+            let [from, to] = side.map(|v| way(v).unwrap_or_default());
+            if let [a, b] = mesh.corner_positions(&side)[..] {
+                let (side, shorter) = (b - a, (from - to).dot(&(b - a)));
+                if shorter > 0.0 {
+                    let room = side.norm_squared() - Tolerance::DEFAULT.linear * side.norm();
+                    widest = widest.min(room / shorter);
+                }
+            }
+        }
+    }
+    widest
+}
+
 /// Refuses an outline that would run over itself: a side of a face that vanishes or turns
 /// around, or sides of a concave face that cross.
 fn check<'a>(
@@ -204,6 +249,7 @@ fn check<'a>(
     faces: impl Iterator<Item = (usize, &'a (ComponentId, Vec<u32>))>,
     parts: &Parts,
     ways: &BTreeMap<(u32, usize), Vector3>,
+    distance: f64,
 ) -> Result<()> {
     for (index, (id, corners)) in faces {
         let old = mesh.corner_positions(corners);
@@ -214,7 +260,7 @@ fn check<'a>(
         let new: Vec<Point3> = old
             .iter()
             .zip(corners)
-            .map(|(p, v)| p + way(v).unwrap_or_default())
+            .map(|(p, v)| p + way(v).unwrap_or_default() * distance)
             .collect();
         let old_lines = old.iter().zip(old.iter().cycle().skip(1));
         let new_lines = new.iter().zip(new.iter().cycle().skip(1));
@@ -291,6 +337,13 @@ mod tests {
     use super::*;
     use crate::tools::extrude::ExtrudeFaces;
 
+    fn exact(distance: f64) -> InsetFaces {
+        InsetFaces {
+            clamp: false,
+            ..by(distance)
+        }
+    }
+
     fn by(distance: f64) -> InsetFaces {
         InsetFaces {
             distance: Length(distance),
@@ -347,7 +400,10 @@ mod tests {
         let out = run(&by(0.1), &sheet, &ring).mesh;
         assert_eq!(out.faces().len(), 9 + 16);
         assert_near(area(&out), 9.0);
-        assert_eq!(refused(&by(0.5), &sheet, &ring), "mb.model.inset_too_large");
+        assert_eq!(
+            refused(&exact(0.5), &sheet, &ring),
+            "mb.model.inset_too_large"
+        );
         // Two faces that touch at a vertex.
         let across = Selection::of_faces([0, 4].map(face));
         let out = run(&by(0.1), &sheet, &across).mesh;
@@ -401,8 +457,11 @@ mod tests {
             area(&run(&by(0.1), &shape, &Selection::default()).mesh),
             8.4,
         );
-        let code = refused(&by(0.3), &shape, &Selection::default());
+        let code = refused(&exact(0.3), &shape, &Selection::default());
         assert_eq!(code, "mb.model.inset_too_large");
+        // The clamp takes less.
+        let out = run(&by(0.3), &shape, &Selection::default()).mesh;
+        assert_near(area(&out), 8.4);
     }
 
     #[test]
@@ -410,6 +469,16 @@ mod tests {
         let cube = cube();
         let code = |distance| refused(&by(distance), &cube, &Selection::default());
         assert_eq!(code(-0.1), "mb.model.distance_invalid");
-        assert_eq!(code(1.0), "mb.model.inset_too_large");
+        assert_eq!(
+            refused(&exact(1.0), &cube, &Selection::default()),
+            "mb.model.inset_too_large"
+        );
+        // Clamped, every face keeps a small square, and a face of a fine sphere works as well.
+        let wide = run(&by(5.0), &cube, &Selection::default()).mesh;
+        assert_eq!(counts(&wide), (8 + 24, 30, 0));
+        assert_near(volume(&wide), 8.0);
+        let sphere = sphere();
+        let one = Selection::of_faces([sphere.faces()[0].0]);
+        assert_eq!(counts(&run(&by(1.0), &sphere, &one).mesh).2, 0);
     }
 }

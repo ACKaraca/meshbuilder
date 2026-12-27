@@ -50,8 +50,43 @@ impl Operation for Flip {
     }
 }
 
-/// Turns the faces of each connected part the same way: outward for a closed part, and as most
-/// of its faces already are for an open one.
+/// The most steps that finding out which part lies inside which other one takes.
+const MAX_STEPS: usize = 20_000_000;
+/// How many of those steps a corner of a part around a point counts for.
+const CORNER_STEPS: usize = 8;
+
+/// The faces that hang together over edges.
+struct Part {
+    faces: Vec<usize>,
+    closed: bool,
+    /// The box around it.
+    bounds: [Point3; 2],
+}
+
+/// How often the faces of `part` go around `at`: 1 or -1 inside a closed one, 0 outside. `turned`
+/// tells which faces count the other way round.
+fn winding(mesh: &PolyMesh, part: &Part, turned: &BTreeMap<usize, bool>, at: Point3) -> f64 {
+    let faces = part.faces.iter();
+    let faces = faces.filter_map(|f| Some((turned.get(f)?, &mesh.faces().get(*f)?.1)));
+    let sum: f64 = faces
+        .flat_map(|(turn, corners)| {
+            let sign = if *turn { -1.0 } else { 1.0 };
+            let triangles = mesh.triangulate_face(corners).into_iter();
+            triangles.map(move |t| (sign, mesh.corner_positions(&t)))
+        })
+        .filter_map(|(sign, p)| {
+            let [a, b, c] = [p.first()? - at, p.get(1)? - at, p.get(2)? - at];
+            let [x, y, z] = [a.norm(), b.norm(), c.norm()];
+            // The solid angle under which the triangle is seen.
+            let below = x * y * z + a.dot(&b) * z + b.dot(&c) * x + c.dot(&a) * y;
+            Some(sign * 2.0 * a.dot(&b.cross(&c)).atan2(below))
+        })
+        .sum();
+    sum / (4.0 * std::f64::consts::PI)
+}
+
+/// Turns the faces of each connected part the same way: outward for a closed part, inward for
+/// one that lines a hollow inside another, and as most of its faces already are for an open one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct MakeConsistent {}
@@ -71,70 +106,116 @@ impl Operation for MakeConsistent {
         let links = Links::of(mesh);
         let chosen = faces_or_all(mesh, picked);
         let mut turned: BTreeMap<usize, bool> = BTreeMap::new();
+        let mut parts = Vec::new();
+        for start in 0..mesh.faces().len() {
+            if !turned.contains_key(&start) {
+                parts.push(part(mesh, &links, start, &mut turned));
+            }
+        }
+        let is = |face: &usize| turned.get(face).copied().unwrap_or_default();
         let mut wrong = BTreeSet::new();
-        // shortcut: each closed part faces out, also one that lines a hollow inside another;
-        // count how deep parts are nested when such shells are common.
-        for start in chosen {
-            if turned.contains_key(&start) {
+        let mut steps = 0_usize;
+        for (n, part) in parts.iter().enumerate() {
+            if !part.faces.iter().any(|f| chosen.contains(f)) {
                 continue;
             }
-            turned.insert(start, false);
-            let mut part = vec![start];
-            let mut queue = VecDeque::from([start]);
-            let mut closed = true;
-            while let Some(face) = queue.pop_front() {
-                let Some((_, corners)) = mesh.faces().get(face) else {
-                    continue;
-                };
-                let own = turned.get(&face).copied().unwrap_or_default();
-                for [a, b] in sides(corners) {
-                    let &[one, two] = links.at_edge([a, b]) else {
-                        closed = false;
-                        continue;
-                    };
-                    let next = if one == face { two } else { one };
-                    if turned.contains_key(&next) {
-                        continue;
-                    }
-                    let same = mesh
-                        .faces()
-                        .get(next)
-                        .is_some_and(|(_, c)| sides(c).any(|s| s == [a, b]));
-                    turned.insert(next, own != same);
-                    part.push(next);
-                    queue.push_back(next);
-                }
-            }
-            let is = |face: &usize| turned.get(face).copied().unwrap_or_default();
-            let invert = if closed {
-                let origin = mesh.vertices().first().map_or_else(Point3::origin, |v| v.1);
-                let volume: f64 = part
+            let invert = if part.closed {
+                let corner = part.faces.first().and_then(|f| mesh.faces().get(*f));
+                let corner = corner.and_then(|(_, c)| mesh.corner_positions(c).first().copied());
+                let at = corner.unwrap_or_else(Point3::origin);
+                let mut inside = false;
+                for (_, other) in parts
                     .iter()
-                    .filter_map(|f| Some((is(f), mesh.faces().get(*f)?)))
-                    .map(|(turn, (_, corners))| {
-                        let sum: f64 = mesh
-                            .triangulate_face(corners)
-                            .iter()
-                            .filter_map(|t| {
-                                let p = mesh.corner_positions(t);
-                                let [a, b, c]: [Vector3; 3] =
-                                    [p.first()? - origin, p.get(1)? - origin, p.get(2)? - origin];
-                                Some(a.dot(&b.cross(&c)))
-                            })
-                            .sum();
-                        if turn { -sum } else { sum }
-                    })
-                    .sum();
-                volume < 0.0
+                    .enumerate()
+                    .filter(|(m, o)| *m != n && o.closed)
+                {
+                    // shortcut: beyond this many steps a part counts as lying outside; sort the
+                    // parts by their boxes when meshes of thousands of nested shells turn up.
+                    if steps > MAX_STEPS {
+                        break;
+                    }
+                    steps += 1;
+                    let [low, high] = other.bounds;
+                    if low.inf(&at) == low && high.sup(&at) == high {
+                        let corners = other.faces.iter().filter_map(|f| mesh.faces().get(*f));
+                        steps += CORNER_STEPS * corners.map(|(_, c)| c.len()).sum::<usize>();
+                        inside ^= winding(mesh, other, &turned, at).abs() > 0.5;
+                    }
+                }
+                (volume(mesh, part, &turned) < 0.0) != inside
             } else {
-                part.iter().filter(|f| is(f)).count() * 2 > part.len()
+                part.faces.iter().filter(|f| is(f)).count() * 2 > part.faces.len()
             };
-            wrong.extend(part.iter().filter(|f| is(f) != invert));
+            wrong.extend(part.faces.iter().filter(|f| is(f) != invert));
         }
         some_change(!wrong.is_empty())?;
         let out = reversed(mesh, &wrong, operation, limits)?;
         Ok(Changed::new(out, picked.clone()))
     }
+}
+
+/// The part of the face `start`, with an entry in `turned` for each of its faces: whether it runs
+/// against that one.
+fn part(mesh: &PolyMesh, links: &Links, start: usize, turned: &mut BTreeMap<usize, bool>) -> Part {
+    turned.insert(start, false);
+    let mut faces = vec![start];
+    let mut queue = VecDeque::from([start]);
+    let mut closed = true;
+    while let Some(face) = queue.pop_front() {
+        let Some((_, corners)) = mesh.faces().get(face) else {
+            continue;
+        };
+        let own = turned.get(&face).copied().unwrap_or_default();
+        for [a, b] in sides(corners) {
+            let &[one, two] = links.at_edge([a, b]) else {
+                closed = false;
+                continue;
+            };
+            let next = if one == face { two } else { one };
+            if turned.contains_key(&next) {
+                continue;
+            }
+            let same = mesh
+                .faces()
+                .get(next)
+                .is_some_and(|(_, c)| sides(c).any(|s| s == [a, b]));
+            turned.insert(next, own != same);
+            faces.push(next);
+            queue.push_back(next);
+        }
+    }
+    let corners = faces.iter().filter_map(|f| mesh.faces().get(*f));
+    let points = corners.flat_map(|(_, c)| mesh.corner_positions(c));
+    let bounds = points.fold(None, |around: Option<[Point3; 2]>, p| {
+        Some(around.map_or([p, p], |[low, high]| [low.inf(&p), high.sup(&p)]))
+    });
+    Part {
+        faces,
+        closed,
+        bounds: bounds.unwrap_or([Point3::origin(); 2]),
+    }
+}
+
+/// Six times the volume of `part`, with the faces `turned` says the other way round.
+fn volume(mesh: &PolyMesh, part: &Part, turned: &BTreeMap<usize, bool>) -> f64 {
+    let origin = mesh.vertices().first().map_or_else(Point3::origin, |v| v.1);
+    let faces = part.faces.iter();
+    let faces = faces.filter_map(|f| Some((turned.get(f)?, mesh.faces().get(*f)?)));
+    faces
+        .map(|(turn, (_, corners))| {
+            let sum: f64 = mesh
+                .triangulate_face(corners)
+                .iter()
+                .filter_map(|t| {
+                    let p = mesh.corner_positions(t);
+                    let [a, b, c]: [Vector3; 3] =
+                        [p.first()? - origin, p.get(1)? - origin, p.get(2)? - origin];
+                    Some(a.dot(&b.cross(&c)))
+                })
+                .sum();
+            if *turn { -sum } else { sum }
+        })
+        .sum()
 }
 
 /// How faces are shaded.
@@ -228,7 +309,7 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
     use super::super::remove::Delete;
-    use super::super::testing::{assert_near, cube, edges, facing, refused, run, volume};
+    use super::super::testing::{assert_near, cube, edges, facing, polygons, refused, run, volume};
     use super::*;
 
     #[test]
@@ -252,6 +333,40 @@ mod tests {
             refused(&MakeConsistent {}, &cube, &all),
             "mb.model.nothing_to_change"
         );
+    }
+
+    #[test]
+    fn the_lining_of_a_hollow_faces_inward() {
+        let all = Selection::default();
+        let shell = |mesh: &PolyMesh, thickness| {
+            let solidify = super::super::copy::Solidify {
+                thickness: crate::operation::Length(thickness),
+            };
+            run(&solidify, mesh, &all).mesh
+        };
+        let hollow = shell(&cube(), 0.25);
+        // A second hollow body around it, with a gap between them.
+        let nested = [2.0, 1.0].map(|s| hollow.moved(|_, p| p * s).unwrap());
+        let mut points = Vec::new();
+        let mut faces = Vec::new();
+        for body in &nested {
+            let first = u32::try_from(points.len()).unwrap();
+            points.extend(body.vertices().iter().map(|(_, p)| [p.x, p.y, p.z]));
+            let rings = body.faces().iter();
+            faces.extend(rings.map(|(_, c)| c.iter().map(|v| v + first).collect::<Vec<_>>()));
+        }
+        let nested = polygons(&points, &faces);
+        let code = refused(&MakeConsistent {}, &nested, &all);
+        assert_eq!(code, "mb.model.nothing_to_change");
+        // Whatever way every third face looks before.
+        let some = nested.faces().iter().step_by(3).map(|(id, _)| *id);
+        let mixed = run(&Flip {}, &nested, &Selection::of_faces(some)).mesh;
+        assert_eq!(run(&MakeConsistent {}, &mixed, &all).mesh, nested);
+        // Only the lining is picked.
+        let lining = Selection::of_faces(hollow.faces()[6..].iter().map(|(id, _)| *id));
+        let out = run(&Flip {}, &hollow, &lining).mesh;
+        let one = Selection::of_faces(lining.faces.iter().copied().take(1));
+        assert_eq!(run(&MakeConsistent {}, &out, &one).mesh, hollow);
     }
 
     #[test]

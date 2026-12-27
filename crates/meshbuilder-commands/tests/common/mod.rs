@@ -7,11 +7,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use arc_base::{ObjectId, Result};
+use arc_base::{Limits, ObjectId, Result};
 use arc_command::{Invocation, Invoker, Permission, Registry, Roots, Session, Surface};
 use arc_doc::graph::Evaluators;
 use arc_doc::{Document, DocumentConfig, Snapshot};
 use meshbuilder_commands::{registry, types};
+use meshbuilder_model::{PolyMesh, scene};
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -80,6 +81,12 @@ impl Env {
 
     pub fn snapshot(&self) -> Snapshot {
         self.document.snapshot()
+    }
+
+    /// The mesh of the object `object` without its modifiers.
+    pub fn mesh(&self, object: &Value) -> Arc<PolyMesh> {
+        let mesh = scene::mesh_of(&self.snapshot(), id(object), &Limits::DEFAULT);
+        mesh.unwrap().unwrap()
     }
 }
 

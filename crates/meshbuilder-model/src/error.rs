@@ -229,12 +229,6 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "mb-model-no-hole",
     };
-    /// The hole has an odd number of sides, or fewer than four.
-    pub const FILL_GRID: ErrorCode = ErrorCode {
-        code: "mb.model.fill_grid",
-        category: Category::InvalidInput,
-        message_id: "mb-model-fill-grid",
-    };
     /// The plane cuts no face.
     pub const SLICE_MISSES: ErrorCode = ErrorCode {
         code: "mb.model.slice_misses",
@@ -272,7 +266,7 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "mb-model-dissolve-unavailable",
     };
-    /// The picked edges leave no vertex that can be opened.
+    /// No picked edge has a face on both sides.
     pub const RIP_UNAVAILABLE: ErrorCode = ErrorCode {
         code: "mb.model.rip_unavailable",
         category: Category::InvalidInput,
@@ -284,7 +278,7 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "mb-model-spin-unavailable",
     };
-    /// No face has two picked vertices that are not yet joined.
+    /// No face has two picked vertices that an edge inside it can join.
     pub const CONNECT_UNAVAILABLE: ErrorCode = ErrorCode {
         code: "mb.model.connect_unavailable",
         category: Category::InvalidInput,
@@ -314,6 +308,12 @@ pub mod codes {
         code: "mb.model.no_camera",
         category: Category::InvalidInput,
         message_id: "mb-model-no-camera",
+    };
+    /// The vertices are equally far from their middle already, as the corners of a box are.
+    pub const ALREADY_ROUND: ErrorCode = ErrorCode {
+        code: "mb.model.already_round",
+        category: Category::InvalidInput,
+        message_id: "mb-model-already-round",
     };
 
     /// Every code of this crate.
@@ -355,7 +355,6 @@ pub mod codes {
         BRIDGE_LOOPS,
         BRIDGE_TOUCHES,
         NO_HOLE,
-        FILL_GRID,
         SLICE_MISSES,
         KNIFE_POINTS,
         KNIFE_OFF_MESH,
@@ -369,6 +368,7 @@ pub mod codes {
         BRUSH_INVALID,
         BRUSH_MISSES,
         NO_CAMERA,
+        ALREADY_ROUND,
     ];
 }
 

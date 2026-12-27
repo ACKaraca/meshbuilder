@@ -223,6 +223,10 @@ impl Operation for ToSphere {
         #[allow(clippy::cast_precision_loss, reason = "a count of vertices")]
         let count = found.len().max(1) as f64;
         let radius: f64 = found.iter().map(|p| (p - center).norm() / count).sum();
+        let round = |p: &Point3| ((p - center).norm() - radius).abs() <= Tolerance::DEFAULT.linear;
+        if found.iter().all(round) {
+            return Err(Error::new(codes::ALREADY_ROUND));
+        }
         place(mesh, picked, &vertices, |_, p| {
             match (p - center).try_normalize(Tolerance::DEFAULT.linear) {
                 Some(way) => p + (center + way * radius - p) * amount,
@@ -494,6 +498,8 @@ mod tests {
         for (_, p) in ball.vertices() {
             assert_near(p.coords.norm(), radius);
         }
+        let code = refused(&ToSphere::default(), &cube(), &all());
+        assert_eq!(code, "mb.model.already_round");
         let bumpy = run(&Randomize::default(), &fine(), &all()).mesh;
         assert_eq!(run(&Randomize::default(), &fine(), &all()).mesh, bumpy);
         let other = Randomize {

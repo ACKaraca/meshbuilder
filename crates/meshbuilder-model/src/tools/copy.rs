@@ -3,12 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use arc_base::math::{Point3, Vector3};
-use arc_base::{Error, Limits, Result, Tolerance};
+use arc_base::{Limits, Result, Tolerance};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::slice::{Keep, Slice};
 use super::{check_length, degenerate, faces_or_all, groups, keep_uv, normal, some_change};
-use crate::edit::{Edit, Links, key};
+use crate::edit::{Edit, Links};
 use crate::error::codes;
 use crate::identity::{ComponentId, Inputs};
 use crate::mesh::{PolyMesh, sides};
@@ -90,7 +91,8 @@ pub struct Mirror {
     pub position: Length,
     /// The original stays.
     pub copy: bool,
-    /// A copy shares the vertices that lie on the plane, and faces in the plane go.
+    /// A copy shares the vertices that lie on the plane, and faces in the plane go. Edges on the
+    /// plane that would get more than two faces are not shared.
     pub weld: bool,
 }
 
@@ -139,23 +141,42 @@ impl Operation for Mirror {
             }
             return Ok(Changed::new(edit.finish(limits)?, picked.clone()));
         }
-        let on_plane = |p: Point3| {
+        let on_plane = |v: u32| {
+            let p = edit.position(v);
             self.weld && (p[self.axis.index()] - position).abs() <= Tolerance::DEFAULT.linear
         };
+        // The vertices a copy shares: those on the plane, less the ends of an edge on it that
+        // would get more than two faces.
+        let mut shared: BTreeSet<u32> = (0..).take(mesh.vertices().len()).collect();
+        shared.retain(|v| on_plane(*v));
+        let gone = |f: usize| {
+            let corners = mesh.faces().get(f).map_or(&[][..], |(_, c)| c);
+            chosen.contains(&f) && corners.iter().all(|v| shared.contains(v))
+        };
+        let mut crowded = BTreeSet::new();
+        if !shared.is_empty() {
+            for (edge, at) in &Links::of(mesh).edges {
+                let stay = at.iter().filter(|f| !gone(**f));
+                let faces: usize = stay.map(|f| 1 + usize::from(chosen.contains(f))).sum();
+                if faces > 2 && edge.iter().all(|v| shared.contains(v)) {
+                    crowded.extend(*edge);
+                }
+            }
+        }
         let mut copies = Copies::default();
         let mut changed = false;
-        for index in chosen {
+        for index in chosen.iter().copied() {
             let Some((_, corners)) = mesh.faces().get(index) else {
                 continue;
             };
-            if corners.iter().all(|v| on_plane(edit.position(*v))) {
+            if gone(index) {
                 edit.remove(index);
                 continue;
             }
             for v in corners {
-                let p = edit.position(*v);
-                if !on_plane(p) {
-                    copies.vertex(&mut edit, *v, reflected(p, self.axis, position))?;
+                if !shared.contains(v) || crowded.contains(v) {
+                    let at = reflected(edit.position(*v), self.axis, position);
+                    copies.vertex(&mut edit, *v, at)?;
                 }
             }
             copies.face(&mut edit, index, corners, true)?;
@@ -210,84 +231,38 @@ impl Operation for Symmetrize {
         operation: u128,
         limits: &Limits,
     ) -> Result<Changed> {
-        let axis = self.axis.index();
-        let keep = match self.direction {
-            Direction::PositiveToNegative => 1.0,
-            Direction::NegativeToPositive => -1.0,
+        let mut normal = self.axis.unit();
+        if self.direction == Direction::NegativeToPositive {
+            normal = -normal;
+        }
+        let cut = Slice {
+            point: Some([0.0; 3]),
+            normal: normal.into(),
+            keep: Keep::Front,
+            fill: false,
         };
-        let mut edit = Edit::new(mesh, operation);
-        // How far each vertex is on the side that stays; 0 on the plane.
-        let height: Vec<f64> = mesh
-            .vertices()
-            .iter()
-            .map(|(_, p)| {
-                let h = keep * p[axis];
-                if h.abs() <= Tolerance::DEFAULT.linear {
-                    0.0
-                } else {
-                    h
-                }
-            })
-            .collect();
-        let height_of = |v: u32| height.get(v as usize).copied().unwrap_or_default();
-        for (v, h) in (0..).zip(&height) {
-            if *h == 0.0 {
-                let mut p = edit.position(v);
+        let everything = Selection::default();
+        let half = match cut.apply(mesh, &everything, operation, limits) {
+            Ok(half) => half.mesh,
+            // The whole mesh is on the side that stays.
+            Err(e) if e.code() == codes::SLICE_MISSES.code => mesh.clone(),
+            Err(e) => return Err(e),
+        };
+        let axis = self.axis.index();
+        let half = half.moved(|_, mut p| {
+            if p[axis].abs() <= Tolerance::DEFAULT.linear {
                 p[axis] = 0.0;
-                edit.set_position(v, p);
             }
-        }
-        let mut cuts: BTreeMap<[u32; 2], u32> = BTreeMap::new();
-        let mut copies = Copies::default();
-        // shortcut: a concave face that crosses the plane more than twice is cut into one
-        // outline; triangulate it first when such faces are common.
-        for (index, (_, corners)) in mesh.faces().iter().enumerate() {
-            let mut ring = Vec::new();
-            for [a, b] in sides(corners) {
-                let (from, to) = (height_of(a), height_of(b));
-                if from >= 0.0 {
-                    ring.push(a);
-                }
-                if from * to < 0.0 {
-                    let cut = match cuts.get(&key([a, b])) {
-                        Some(cut) => *cut,
-                        None => {
-                            let part = from / (from - to);
-                            let mut at = Point3::from(
-                                edit.position(a).coords * (1.0 - part)
-                                    + edit.position(b).coords * part,
-                            );
-                            at[axis] = 0.0;
-                            let ends = [edit.vertex_id(a), edit.vertex_id(b)];
-                            let cut = edit.vertex(Inputs::Set(&ends), 0, at)?;
-                            edit.mark([a, b], [if from > 0.0 { a } else { b }, cut]);
-                            cuts.insert(key([a, b]), cut);
-                            cut
-                        }
-                    };
-                    ring.push(cut);
-                }
-            }
-            if !corners.iter().any(|v| height_of(*v) > 0.0) {
-                edit.remove(index);
-                continue;
-            }
-            edit.set_corners(index, ring.clone());
-            for v in &ring {
-                if height_of(*v) > 0.0 {
-                    let mut p = edit.position(*v);
-                    p[axis] = -p[axis];
-                    copies.vertex(&mut edit, *v, p)?;
-                }
-            }
-            copies.face(&mut edit, index, &ring, true)?;
-        }
-        if copies.faces.is_empty() {
-            return Err(Error::new(codes::MESH_EMPTY));
-        }
-        let mut out = copies.finish(edit, limits)?;
-        out.picked = Selection::default();
-        Ok(out)
+            p
+        })?;
+        let mirror = Mirror {
+            axis: self.axis,
+            position: Length(0.0),
+            copy: true,
+            weld: true,
+        };
+        let out = mirror.apply(&half, &everything, operation, limits)?;
+        Ok(Changed::new(out.mesh, everything))
     }
 }
 
@@ -437,7 +412,9 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
     use super::super::remove::Delete;
-    use super::super::testing::{assert_near, counts, cube, facing, refused, run, volume};
+    use super::super::testing::{
+        assert_near, counts, cube, facing, polygons, refused, run, volume,
+    };
     use super::*;
     use crate::primitive::Primitive;
 
@@ -500,6 +477,54 @@ mod tests {
             refused(&Symmetrize::default(), &gone, &all()),
             "mb.model.mesh_empty"
         );
+    }
+
+    #[test]
+    fn a_hollow_face_falls_apart_at_the_plane() {
+        // A U that lies on its side: the plane cuts both of its arms.
+        let points = [
+            [-3, 0],
+            [3, 0],
+            [3, 1],
+            [-2, 1],
+            [-2, 2],
+            [3, 2],
+            [3, 3],
+            [-3, 3],
+        ];
+        let points = points.map(|[x, y]| [f64::from(x), f64::from(y), 0.0]);
+        let flat = polygons(&points, &[(0..8).collect()]);
+        let body = run(&Solidify::default(), &flat, &all()).mesh;
+        assert_near(volume(&body), 1.3);
+        for (direction, area) in [
+            (Direction::PositiveToNegative, 12.0),
+            (Direction::NegativeToPositive, 14.0),
+        ] {
+            let sides = Symmetrize {
+                direction,
+                ..Symmetrize::default()
+            };
+            let out = run(&sides, &body, &all()).mesh;
+            assert_near(volume(&out), area / 10.0);
+        }
+    }
+
+    #[test]
+    fn a_copy_that_only_touches_stays_apart() {
+        let round = Primitive::Cylinder {
+            radius: 1.0,
+            height: 1.0,
+            segments: 8,
+        };
+        let round = round.mesh(1, &Limits::DEFAULT).unwrap();
+        let side = Mirror {
+            position: Length(1.0),
+            ..Mirror::default()
+        };
+        // Only one edge lies on the plane: joined there it would have four faces.
+        let two = run(&side, &round, &all()).mesh;
+        assert_eq!(counts(&two), (32, 20, 0));
+        assert_near(volume(&two), 2.0 * volume(&round));
     }
 
     #[test]

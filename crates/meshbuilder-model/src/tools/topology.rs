@@ -7,7 +7,11 @@ use arc_base::{Error, Limits, Result, Tolerance};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::clean::without_folds;
+use super::outline::{flat, sees, split_ring};
+use super::subdivide::{center, triangulate};
 use super::{faces_or_all, groups, keep_uv, normal, out_of_range, some_change};
+use crate::attributes::edge_key;
 use crate::edit::{Edit, Links, face_normals, key, middle};
 use crate::error::codes;
 use crate::identity::{ComponentId, Inputs};
@@ -22,7 +26,7 @@ fn face_id(mesh: &PolyMesh, index: usize) -> ComponentId {
 
 /// The one outline of several faces; `None` when they leave a hole, touch at a point only or run
 /// against each other.
-fn outline(rings: &[&[u32]]) -> Option<Vec<u32>> {
+pub(crate) fn outline(rings: &[&[u32]]) -> Option<Vec<u32>> {
     let mut all = HashSet::new();
     for side in rings.iter().flat_map(|r| sides(r)) {
         if !all.insert(side) {
@@ -218,7 +222,7 @@ fn simple_rings(ring: &[u32]) -> Vec<Vec<u32>> {
 
 /// Puts `target(v)` in the place of every corner `v`. A face that then touches itself becomes
 /// several, one with fewer than three corners disappears.
-fn weld(edit: &mut Edit<'_>, target: impl Fn(u32) -> u32) -> Result<()> {
+pub(crate) fn weld(edit: &mut Edit<'_>, target: impl Fn(u32) -> u32) -> Result<()> {
     for (index, (id, corners)) in edit.source().faces().iter().enumerate() {
         let ring: Vec<u32> = corners.iter().map(|v| target(*v)).collect();
         if ring == *corners {
@@ -279,7 +283,9 @@ impl Operation for Collapse {
         weld(&mut edit, first)?;
         let made = members.keys().map(|v| edit.vertex_id(*v));
         let made = Selection::of_vertices(made.collect::<Vec<_>>());
-        Ok(Changed::new(edit.finish(limits)?, made))
+        let out = without_folds(edit.finish(limits)?, mesh, limits)?;
+        let made = made.kept(&out);
+        Ok(Changed::new(out, made))
     }
 }
 
@@ -354,14 +360,14 @@ impl Operation for MergeNear {
         let mut edit = Edit::new(mesh, operation);
         weld(&mut edit, |v| to.get(&v).copied().unwrap_or(v))?;
         let made: BTreeSet<ComponentId> = to.values().map(|v| edit.vertex_id(*v)).collect();
-        Ok(Changed::new(
-            edit.finish(limits)?,
-            Selection::of_vertices(made),
-        ))
+        let out = without_folds(edit.finish(limits)?, mesh, limits)?;
+        let made = Selection::of_vertices(made).kept(&out);
+        Ok(Changed::new(out, made))
     }
 }
 
 /// Splits the faces between picked vertices, so that an edge joins the picked vertices of a face.
+/// Where a face is hollow, only edges that stay inside it are made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Connect {}
@@ -381,43 +387,33 @@ impl Operation for Connect {
         let existing = Links::of(mesh);
         let mut edit = Edit::new(mesh, operation);
         let mut made = BTreeSet::new();
-        // shortcut: a cut across a concave face can leave its outline; triangulate such a face
-        // first when that matters.
         for (index, (id, corners)) in mesh.faces().iter().enumerate() {
             let at: Vec<usize> = (0..corners.len())
                 .filter(|i| corners.get(*i).is_some_and(|v| chosen.contains(v)))
                 .collect();
-            if at.len() < 2 {
+            let points = mesh.corner_positions(corners);
+            let Some(up) = newell(&points).filter(|_| at.len() > 1) else {
                 continue;
-            }
-            let n = corners.len();
-            let mut parts: Vec<Vec<u32>> = Vec::new();
-            let mut cut = false;
+            };
+            let outline = flat(&points, &up);
+            let mut parts = vec![corners.clone()];
             for (from, to) in at.iter().zip(at.iter().cycle().skip(1)) {
-                let length = (to + n - from) % n;
-                let part: Vec<u32> = corners
-                    .iter()
-                    .cycle()
-                    .skip(*from)
-                    .take(length + 1)
-                    .copied()
-                    .collect();
-                if length < 2 {
+                let (Some(a), Some(b)) = (corners.get(*from), corners.get(*to)) else {
                     continue;
+                };
+                let ids = [edit.vertex_id(*a), edit.vertex_id(*b)];
+                // Two faces can have the same two corners: only one of them gets the edge.
+                let free = existing.at_edge([*a, *b]).is_empty() && !made.contains(&edge_key(ids));
+                if free && sees(&outline, *from, *to) {
+                    let before = parts.len();
+                    split_ring(&mut parts, *a, *b);
+                    if parts.len() > before {
+                        made.insert(edge_key(ids));
+                    }
                 }
-                if let (Some(a), Some(b)) = (part.first(), part.last())
-                    && existing.at_edge([*a, *b]).is_empty()
-                {
-                    cut = true;
-                    made.insert([edit.vertex_id(*a), edit.vertex_id(*b)]);
-                }
-                parts.push(part);
             }
-            if !cut {
+            if parts.len() == 1 {
                 continue;
-            }
-            if at.len() > 2 {
-                parts.push(at.iter().filter_map(|i| corners.get(*i).copied()).collect());
             }
             let mut parts = parts.into_iter();
             if let Some(first) = parts.next() {
@@ -540,6 +536,10 @@ impl Operation for Poke {
         if !self.height.0.is_finite() {
             return Err(out_of_range("height"));
         }
+        // A hollow face of which no point sees every side is cut into triangles first.
+        let mut whole = Changed::new(mesh.clone(), picked.clone());
+        triangulate(&mut whole, !operation, limits)?;
+        let (mesh, picked) = (&whole.mesh, &whole.picked);
         let mut edit = Edit::new(mesh, operation);
         let mut made = Vec::new();
         for index in faces_or_all(mesh, picked) {
@@ -547,7 +547,9 @@ impl Operation for Poke {
                 continue;
             };
             let (id, corners) = face;
-            let at = middle(&mesh.corner_positions(corners)) + normal(mesh, face)? * self.height.0;
+            let at =
+                center(mesh, corners).unwrap_or_else(|| middle(&mesh.corner_positions(corners)));
+            let at = at + normal(mesh, face)? * self.height.0;
             let center = edit.vertex(Inputs::Ordered(&[*id]), 0, at)?;
             for (ordinal, [a, b]) in (0..).zip(sides(corners)) {
                 if ordinal == 0 {
@@ -801,7 +803,8 @@ impl Operation for Separate {
 }
 
 /// Opens the mesh along the picked edges. A vertex is doubled where the picked edges and the
-/// borders divide the faces around it.
+/// borders divide the faces around it. An edge that this leaves closed, such as a single one
+/// inside a surface, gets a doubled vertex in its middle and opens as a slit between its ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Rip {}
@@ -855,17 +858,42 @@ impl Operation for Rip {
                 copies.entry(*face).or_default().insert(v, copy);
             }
         }
-        if copies.is_empty() {
-            return Err(Error::new(codes::RIP_UNAVAILABLE));
-        }
         let uv = detach(mesh, &mut edit, &copies);
         // The side that got the copies stays picked, ready to be moved away.
         let mut opened = BTreeSet::new();
+        let copy = |face: usize, v: u32| {
+            let map = copies.get(&face);
+            map.and_then(|map| map.get(&v)).copied().unwrap_or(v)
+        };
         for edge in &edges {
-            if let Some(map) = links.at_edge(*edge).last().and_then(|f| copies.get(f)) {
+            if let &[f, g] = links.at_edge(*edge)
+                && edge.iter().all(|v| copy(f, *v) == copy(g, *v))
+            {
+                let [a, b] = edge.map(|v| copy(f, v));
+                let at = middle(&[edit.position(a), edit.position(b)]);
+                let from = [edit.vertex_id(a), edit.vertex_id(b)];
+                for (ordinal, face) in (0..).zip([f, g]) {
+                    let made = edit.vertex(Inputs::Set(&from), ordinal, at)?;
+                    let mut ring = edit.corners(face).to_vec();
+                    let place = sides(&ring).position(|s| key(s) == key([a, b]));
+                    if let Some(at) = place {
+                        ring.insert(at + 1, made);
+                    }
+                    edit.set_corners(face, ring);
+                    for end in [a, b] {
+                        edit.mark(*edge, [end, made]);
+                        if ordinal == 1 {
+                            opened.insert([edit.vertex_id(end), edit.vertex_id(made)]);
+                        }
+                    }
+                }
+            } else if let Some(map) = links.at_edge(*edge).last().and_then(|f| copies.get(f)) {
                 let ids = edge.map(|v| edit.vertex_id(map.get(&v).copied().unwrap_or(v)));
                 opened.insert(ids);
             }
+        }
+        if opened.is_empty() {
+            return Err(Error::new(codes::RIP_UNAVAILABLE));
         }
         let out = keep_uv(mesh, edit.finish(limits)?, &uv, &twins);
         Ok(Changed::new(out, Selection::of_edges(opened)))
@@ -928,10 +956,7 @@ impl Operation for SpinEdge {
             let (Some(&x), Some(&y)) = (ring.get(1), ring.get(split)) else {
                 continue;
             };
-            if ring.get(split - 1) != Some(&a)
-                || !links.at_edge([x, y]).is_empty()
-                || !added.insert(key([x, y]))
-            {
+            if ring.get(split - 1) != Some(&a) || !links.at_edge([x, y]).is_empty() {
                 continue;
             }
             let one: Vec<u32> = ring.get(1..=split).unwrap_or_default().to_vec();
@@ -942,6 +967,13 @@ impl Operation for SpinEdge {
                 .take(ring.len() - split + 2)
                 .copied()
                 .collect();
+            let thin = |ring: &[u32]| {
+                let points: Vec<Point3> = ring.iter().map(|v| edit.position(*v)).collect();
+                newell(&points).is_none()
+            };
+            if thin(&one) || thin(&other) || !added.insert(key([x, y])) {
+                continue;
+            }
             edit.set_corners(f, one);
             edit.set_corners(g, other);
             edit.mark([a, b], [x, y]);
@@ -964,7 +996,9 @@ mod tests {
 
     use super::super::remove::Delete;
     use super::super::subdivide::Subdivide;
-    use super::super::testing::{assert_near, counts, cube, edges, facing, refused, run, volume};
+    use super::super::testing::{
+        area, assert_near, counts, cube, edges, facing, polygons, refused, run, volume,
+    };
     use super::*;
     use crate::primitive::Primitive;
 
@@ -1083,6 +1117,34 @@ mod tests {
             "mb.model.connect_unavailable"
         );
 
+        // A hollow face, a U: over the gap and along a side there is no way, elsewhere there is.
+        let points = [
+            [0, 0],
+            [3, 0],
+            [3, 3],
+            [2, 3],
+            [2, 1],
+            [1, 1],
+            [1, 3],
+            [0, 3],
+        ];
+        let points = points.map(|[x, y]| [f64::from(x), f64::from(y), 0.0]);
+        let u = polygons(&points, &[(0..8).collect()]);
+        for ends in [[2, 7], [3, 6], [7, 2]] {
+            let code = refused(&Connect {}, &u, &vertices(&u, &ends));
+            assert_eq!(code, "mb.model.connect_unavailable");
+        }
+        for ends in [&[0, 5][..], &[1, 4, 5, 0]] {
+            let out = run(&Connect {}, &u, &vertices(&u, ends)).mesh;
+            assert_near(area(&out), 7.0);
+            assert_eq!(out.faces().len(), 1 + ends.len() / 2);
+        }
+        // No point of it sees every side, so it is cut before it is poked.
+        assert_near(
+            area(&run(&Poke::default(), &u, &Selection::default()).mesh),
+            7.0,
+        );
+
         let split = run(
             &SplitEdges { count: 2 },
             &cube,
@@ -1133,9 +1195,14 @@ mod tests {
         let lid = run(&Rip {}, &cube, &top);
         assert_eq!(counts(&lid.mesh), (12, 6, 8));
         assert_eq!(lid.picked.edges.len(), 4);
-        // One edge of a closed box cannot open; on the border of an open one it can.
+        // One edge of a closed box opens as a slit: a hole of four sides with a doubled middle.
         let one = Selection::of_edges([edges(&cube)[0]]);
-        assert_eq!(refused(&Rip {}, &cube, &one), "mb.model.rip_unavailable");
+        let slit = run(&Rip {}, &cube, &one);
+        assert_eq!(counts(&slit.mesh), (10, 6, 4));
+        assert_eq!(slit.picked.edges.len(), 2);
+        let rim = edges_where(&open(), |p| p.z > 0.0);
+        assert_eq!(refused(&Rip {}, &open(), &rim), "mb.model.rip_unavailable");
+        // On the border of an open one its end opens.
         let side = edges_where(&open(), |p| p.x > 0.0 && p.y > 0.0);
         let slit = run(&Rip {}, &open(), &side).mesh;
         assert_eq!(slit.vertices().len(), 9);
@@ -1146,6 +1213,19 @@ mod tests {
             assert!(!turned.picked.edges.contains(&edge));
             assert!(turned.mesh.faces().iter().all(|(_, c)| c.len() == 4));
         }
+        // Two triangles with three corners on a line: turned, one has no area.
+        let row = polygons(
+            &[
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+            &[vec![0, 1, 3], vec![1, 2, 3]],
+        );
+        let id = |v: usize| row.vertices()[v].0;
+        let code = refused(&SpinEdge {}, &row, &Selection::of_edges([[id(1), id(3)]]));
+        assert_eq!(code, "mb.model.spin_unavailable");
         let border = edges_where(&open(), |p| p.z > 0.0);
         let code = refused(&SpinEdge {}, &open(), &border);
         assert_eq!(code, "mb.model.spin_unavailable");

@@ -567,7 +567,7 @@ fn values_that_do_not_fit_are_refused() {
         ),
         (
             INSET,
-            json!({"id": object, "distance": 1}),
+            json!({"id": object, "distance": 1, "clamp": false}),
             "mb.model.inset_too_large",
         ),
         (
@@ -978,7 +978,7 @@ fn mesh_cases(env: &mut Env) -> Vec<(&'static str, Value)> {
     };
     let (a, mesh) = boxed(6);
     let (turned, other) = boxed(9);
-    let (doubled, _) = boxed(12);
+    let (pressed, third) = boxed(12);
     let name = |v: &u32| mesh.vertices()[*v as usize].0.to_string();
     // The corners of one side face, and the face.
     let side: Vec<String> = mesh.faces()[2].1.iter().map(name).collect();
@@ -993,11 +993,14 @@ fn mesh_cases(env: &mut Env) -> Vec<(&'static str, Value)> {
         json!({"id": turned, "faces": [other.faces()[0].0.to_string()]}),
     );
     env.run("meshbuilder.mesh.triangulate", json!({"id": turned}));
+    let flat = third.faces()[2].1.iter();
+    let flat: Vec<String> = flat
+        .map(|v| third.vertices()[*v as usize].0.to_string())
+        .collect();
     env.run(
-        "meshbuilder.mesh.duplicate_faces",
-        json!({"id": doubled, "offset": [0, 0, 0]}),
+        "meshbuilder.mesh.flatten",
+        json!({"id": pressed, "vertices": flat, "plane": "z"}),
     );
-    env.run("meshbuilder.mesh.merge_near", json!({"id": doubled}));
     let on = |command: &'static str, mut params: Value| {
         if params.get("id").is_none() {
             params["id"] = a.clone();
@@ -1047,7 +1050,7 @@ fn mesh_cases(env: &mut Env) -> Vec<(&'static str, Value)> {
         on("meshbuilder.mesh.symmetrize", json!({})),
         on("meshbuilder.mesh.duplicate_faces", json!({"faces": [face]})),
         on("meshbuilder.mesh.solidify", json!({})),
-        on("meshbuilder.mesh.clean", json!({"id": doubled.clone()})),
+        on("meshbuilder.mesh.clean", json!({"id": pressed.clone()})),
     ]
 }
 

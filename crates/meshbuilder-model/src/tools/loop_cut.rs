@@ -64,14 +64,20 @@ impl Operation for InsertLoop {
             .collect();
         let mut out = Changed::new(mesh.clone(), Selection::default());
         let mut made = Selection::default();
-        for (turn, edge) in (0_u128..).zip(&picked.edges) {
+        let id = |v: u32| mesh.vertices().get(v as usize).map(|(id, _)| *id);
+        let edges = picked.edge_indices(mesh).into_iter();
+        let edges = edges.filter_map(|[a, b]| Some([id(a)?, id(b)?]));
+        for (turn, edge) in (0_u128..).zip(edges) {
             // A loop that an earlier one already crossed has no such edge any more.
-            let here = Selection::of_edges([*edge]).kept(&out.mesh);
+            let here = Selection::of_edges([edge]).kept(&out.mesh);
             if let Some(edge) = here.edge_indices(&out.mesh).first() {
                 let seed = operation.wrapping_add(turn);
-                let cut = cut(&out.mesh, *edge, &parts, seed, &made, limits)?;
-                made = cut.picked;
-                out.mesh = cut.mesh;
+                match cut(&out.mesh, *edge, &parts, seed, &made, limits) {
+                    Ok(cut) => (made, out.mesh) = (cut.picked, cut.mesh),
+                    // An edge without a band beside it; the others may have one.
+                    Err(e) if e.code() == codes::LOOP_UNAVAILABLE.code => {}
+                    Err(e) => return Err(e),
+                }
             }
         }
         if made.is_empty() {
