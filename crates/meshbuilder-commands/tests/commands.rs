@@ -14,7 +14,7 @@ use meshbuilder_commands::mesh::{
     DELETE_COMPONENTS, EXTRUDE, FACES, INSET, LOOP, MERGE, MOVE, ROTATE, SCALE, SUBDIVIDE,
 };
 use meshbuilder_commands::object::{
-    CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, PARENT, ROTATE_OBJECTS, SCALE_OBJECTS,
+    CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, PARENT, ROTATE_OBJECTS, SCALE_OBJECTS, SET,
     SET_FIELD, TRANSFORM,
 };
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
@@ -53,6 +53,7 @@ fn undo_and_redo_restore_every_command_exactly() {
     let cases = [
         (IMPORT_MESH, json!({"path": file})),
         (CREATE, json!({"shape": "cylinder"})),
+        (SET, json!({"id": a["id"], "settings": {"width": "3 m"}})),
         (INSTANCE, json!({"id": a["id"], "offset": [2, 0, 0]})),
         (
             TRANSFORM,
@@ -615,4 +616,39 @@ fn a_gltf_scene_is_placed_by_its_nodes_and_stands_upright() {
         (size - arc_base::math::Vector3::new(3.0, 1.0, 2.0)).norm() < 1e-5,
         "{size}"
     );
+}
+
+#[test]
+fn a_shape_takes_new_settings_until_it_is_edited() {
+    let mut env = Env::new();
+    let torus = env.run(
+        CREATE,
+        json!({"shape": "torus", "settings": {"major_radius": "2 m"}, "segments": 12}),
+    );
+    let faces = env.run(FACES, json!({"id": torus["id"]}));
+    assert_eq!(faces["total"], 12 * 16);
+    env.run(SET, json!({"id": torus["id"], "settings": {"sides": 4}}));
+    let faces = env.run(FACES, json!({"id": torus["id"]}));
+    // The segments and the radius stay.
+    assert_eq!(faces["total"], 12 * 4);
+    let (_, _, [low, high]) = measured(&env, id(&torus["id"]));
+    assert!((high.x - low.x - 4.25).abs() < 1e-9, "{low} {high}");
+    let ball = env.run(CREATE, json!({"shape": "sphere"}));
+    env.run(SET, json!({"id": ball["id"], "settings": {"rings": 4}}));
+    assert_eq!(env.run(FACES, json!({"id": ball["id"]}))["total"], 32 * 4);
+    for (settings, code) in [
+        (json!({"radius": 1}), "mb.model.shape_fields"),
+        (json!({"sides": 2}), "mb.model.setting_range"),
+        (json!({"sides": "many"}), "cmd.params.invalid"),
+    ] {
+        let params = json!({"id": torus["id"], "settings": settings});
+        assert_eq!(env.code(SET, params), code);
+    }
+    let params = json!({"id": ball["id"], "settings": {"segments": 2}});
+    assert_eq!(env.code(SET, params), "doc.value.out_of_range");
+    let unknown = json!({"shape": "teapot"});
+    assert_eq!(env.code(CREATE, unknown), "cmd.params.invalid");
+    env.run(EXTRUDE, json!({"id": torus["id"], "distance": 0.1}));
+    let params = json!({"id": torus["id"], "settings": {"sides": 8}});
+    assert_eq!(env.code(SET, params), "mb.cmd.shape_edited");
 }

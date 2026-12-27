@@ -53,6 +53,12 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "mb-cmd-field-value",
     };
+    /// The mesh was edited, so it has no settings of a shape.
+    pub const SHAPE_EDITED: ErrorCode = ErrorCode {
+        code: "mb.cmd.shape_edited",
+        category: Category::InvalidInput,
+        message_id: "mb-cmd-shape-edited",
+    };
 
     /// Every code of this crate.
     pub const ALL: &[ErrorCode] = &[
@@ -64,6 +70,7 @@ pub mod codes {
         NOT_ONE_OBJECT,
         FIELD_NOT_EDITABLE,
         FIELD_VALUE,
+        SHAPE_EDITED,
     ];
 }
 
