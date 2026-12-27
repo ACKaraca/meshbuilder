@@ -19,8 +19,20 @@ const AUTOMATIC: Message = Message {
     message_id: "mb-ui-automatic",
 };
 
+const ADD_POINT: Message = Message {
+    message_id: "mb-ui-add-point",
+};
+const REMOVE_POINT: Message = Message {
+    message_id: "mb-ui-remove-point",
+};
+
 /// The names that say which variant a list of settings belongs to; they are no settings.
 const TAGS: [&str; 2] = ["shape", "kind"];
+
+/// The settings that stand first, in this order; the others follow by name.
+const FIRST: [&str; 9] = [
+    "width", "depth", "height", "radius", "distance", "amount", "count", "segments", "rings",
+];
 
 /// What a number measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +56,8 @@ pub struct Number {
     pub min: f64,
     /// The greatest value.
     pub max: f64,
+    /// The width of the field when several share a row; the unit is left out then.
+    pub width: Option<f32>,
 }
 
 impl Number {
@@ -55,6 +69,7 @@ impl Number {
             whole: false,
             min: f64::NEG_INFINITY,
             max: f64::INFINITY,
+            width: None,
         }
     }
 }
@@ -86,6 +101,7 @@ pub fn number(
         .unwrap_or(value * factor);
     let suffix = match kind.unit {
         Unit::Plain => "",
+        Unit::Length if kind.width.is_some() => "",
         Unit::Length => " m",
         Unit::Angle => "\u{b0}",
     };
@@ -96,14 +112,16 @@ pub fn number(
         Unit::Plain => 0.01,
     };
     let unit = kind.unit;
+    let digits = if kind.width.is_some() { 3 } else { 4 };
     let field = DragValue::new(&mut shown)
         .speed(speed)
         .range(kind.min * factor..=kind.max * factor)
         .suffix(suffix)
         .update_while_editing(false)
         .custom_formatter(move |n, _| {
-            let text = format!("{n:.4}");
+            let text = format!("{n:.digits$}");
             let text = text.trim_end_matches('0').trim_end_matches('.');
+            let text = if text == "-0" { "0" } else { text };
             text.replace('.', &separator.to_string())
         })
         .custom_parser(move |text| match unit {
@@ -113,7 +131,10 @@ pub fn number(
                 text.replace(',', ".").parse().ok()
             }
         });
-    let response = ui.add(field);
+    let response = match kind.width {
+        Some(width) => ui.add_sized([width, ui.spacing().interact_size.y], field),
+        None => ui.add(field),
+    };
     let accessible = name.to_owned();
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::SpinButton, true, accessible.clone())
@@ -149,7 +170,10 @@ pub fn vector(
     let mut out = None;
     ui.horizontal(|ui| {
         let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
-        ui.spacing_mut().interact_size.x = width.max(24.0);
+        let kind = Number {
+            width: Some(width.max(24.0)),
+            ..kind
+        };
         for (axis, letter) in ["X", "Y", "Z"].into_iter().enumerate() {
             let one = value.get(axis).copied().unwrap_or_default();
             if let Some(new) = number(ui, &format!("{name} {letter}"), one, kind, separator, live) {
@@ -245,11 +269,82 @@ fn number_kind(schema: &Value) -> Number {
         whole: is_type(schema, "integer"),
         min: limit("minimum").unwrap_or(f64::NEG_INFINITY),
         max: limit("maximum").unwrap_or(f64::INFINITY),
+        width: None,
     }
+}
+
+fn is_points(value: &Value) -> bool {
+    let list = value.as_array().filter(|list| !list.is_empty());
+    list.is_some_and(|list| list.iter().all(Value::is_array))
 }
 
 fn three(value: &Value) -> Option<[f64; 3]> {
     serde_json::from_value(value.clone()).ok()
+}
+
+/// The points of a profile or path: a row of numbers for each, with buttons that add and remove.
+fn points(ui: &mut Ui, cx: &Fields<'_>, name: &str, value: &Value) -> Option<Value> {
+    let mut list: Vec<Vec<f64>> = serde_json::from_value(value.clone()).ok()?;
+    let mut changed = false;
+    let mut removed = None;
+    let mut added = None;
+    ui.vertical(|ui| {
+        for (index, point) in list.iter_mut().enumerate() {
+            ui.push_id(index, |ui| {
+                ui.horizontal(|ui| {
+                    for (part, number_now) in point.iter_mut().enumerate() {
+                        let text = format!("{name} {} {}", index + 1, part + 1);
+                        let kind = Number::of(Unit::Length);
+                        let new = number(ui, &text, *number_now, kind, cx.separator, false);
+                        if let Some(new) = new {
+                            *number_now = new;
+                            changed = true;
+                        }
+                    }
+                    let button = |ui: &mut Ui, sign: &str, message: &Message| {
+                        let text = resolve(cx.localize, message.message_id, &[]);
+                        let response = ui.small_button(sign).on_hover_text(&text);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, &text)
+                        });
+                        response.clicked()
+                    };
+                    if button(ui, "+", &ADD_POINT) {
+                        added = Some(index);
+                    }
+                    if button(ui, "\u{2212}", &REMOVE_POINT) {
+                        removed = Some(index);
+                    }
+                });
+            });
+        }
+    });
+    if let Some(index) = added
+        && let Some(here) = list.get(index).cloned()
+    {
+        // Half way to the next point, or as far past the last one as the one before it.
+        let other = list
+            .get(index + 1)
+            .or_else(|| list.get(index.checked_sub(1)?));
+        let last = index + 1 == list.len();
+        let ends = here.iter().zip(other.unwrap_or(&here));
+        let new = ends.map(|(a, b)| {
+            if last {
+                a + (a - b)
+            } else {
+                f64::midpoint(*a, *b)
+            }
+        });
+        let new = new.collect();
+        list.insert(index + 1, new);
+        changed = true;
+    }
+    // Fewer than two points are no line.
+    if let Some(index) = removed.filter(|_| list.len() > 2) {
+        list.remove(index);
+        changed = true;
+    }
+    changed.then(|| json!(list))
 }
 
 /// The names whose three numbers are lengths along the axes.
@@ -299,6 +394,9 @@ fn field(
         } else {
             new.into()
         });
+    }
+    if is_points(value) {
+        return points(ui, cx, text, value);
     }
     if is_type(schema, "array")
         && let Some(numbers) = three(value)
@@ -350,7 +448,10 @@ impl<'a> Fields<'a> {
     ) -> Option<(String, Value)> {
         let mut out = None;
         let properties = schema.get("properties").and_then(Value::as_object);
-        for (name, property) in properties.into_iter().flatten() {
+        let mut properties: Vec<_> = properties.into_iter().flatten().collect();
+        let place = |name: &str| FIRST.iter().position(|n| *n == name).unwrap_or(FIRST.len());
+        properties.sort_by_key(|(name, _)| place(name));
+        for (name, property) in properties {
             if TARGETS.contains(&name.as_str()) || TAGS.contains(&name.as_str()) {
                 continue;
             }
@@ -365,7 +466,8 @@ impl<'a> Fields<'a> {
                 || ["boolean", "number", "integer"]
                     .iter()
                     .any(|t| is_type(inner, t))
-                || (is_type(inner, "array") && (optional || three(&value).is_some()));
+                || (is_type(inner, "array")
+                    && (optional || three(&value).is_some() || is_points(&value)));
             if !shows {
                 continue;
             }

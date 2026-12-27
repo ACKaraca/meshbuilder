@@ -8,20 +8,20 @@ use arc_app::commands as app;
 use arc_app::product::{
     Entry, Extractor, FileType, PathDialog, PathFilter, PathMode, Product, ProductBuilder,
 };
-use arc_app::shell::{self, CommandLinePanel, InitialView, ShellConfig, ToolItem, ViewportPanel};
+use arc_app::shell::{self, CommandLinePanel, InitialView, ShellConfig, ViewportPanel};
 use arc_base::{Error, Result};
 use arc_command::Clock;
 use arc_doc::package::LockOwner;
 use arc_gpu::extract::Extractor as Extract;
 use arc_ui::{Axis, Binding, Dock, DockLayout, Menu, MenuItem};
-use meshbuilder_commands::mesh::{EXTRUDE, INSET, LOOP, MERGE, SUBDIVIDE};
-use meshbuilder_commands::object::{CREATE, DELETE, DUPLICATE};
+use meshbuilder_commands::object::{DELETE, DUPLICATE};
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::scene::OBJECT;
 use meshbuilder_ui::interaction::MeshInteraction;
 use meshbuilder_ui::live::Live;
 use meshbuilder_ui::panels::{OutlinerPanel, PropertiesPanel};
 
+pub mod chrome;
 pub mod extract;
 pub mod shade;
 
@@ -57,48 +57,6 @@ const PANEL_OUTLINER: Message = Message {
 const PANEL_COMMAND_LINE: Message = Message {
     message_id: "mb-app-panel-command-line",
 };
-const TOOL_BOX: Message = Message {
-    message_id: "mb-app-tool-box",
-};
-const TOOL_PLANE: Message = Message {
-    message_id: "mb-app-tool-plane",
-};
-const TOOL_CYLINDER: Message = Message {
-    message_id: "mb-app-tool-cylinder",
-};
-const TOOL_SPHERE: Message = Message {
-    message_id: "mb-app-tool-sphere",
-};
-const TOOL_EXTRUDE: Message = Message {
-    message_id: "mb-app-tool-extrude",
-};
-const TOOL_INSET: Message = Message {
-    message_id: "mb-app-tool-inset",
-};
-const TOOL_SUBDIVIDE: Message = Message {
-    message_id: "mb-app-tool-subdivide",
-};
-const TOOL_LOOP: Message = Message {
-    message_id: "mb-app-tool-loop",
-};
-const TOOL_MERGE: Message = Message {
-    message_id: "mb-app-tool-merge",
-};
-const TOOL_DUPLICATE: Message = Message {
-    message_id: "mb-app-tool-duplicate",
-};
-const TOOL_DELETE: Message = Message {
-    message_id: "mb-app-tool-delete",
-};
-const TOOL_UNDO: Message = Message {
-    message_id: "mb-app-tool-undo",
-};
-const TOOL_REDO: Message = Message {
-    message_id: "mb-app-tool-redo",
-};
-const TOOL_ZOOM_EXTENTS: Message = Message {
-    message_id: "mb-app-tool-zoom-extents",
-};
 const MENU_MODEL: Message = Message {
     message_id: "mb-app-menu-model",
 };
@@ -107,12 +65,6 @@ const IMPORT_TITLE: Message = Message {
 };
 const IMPORT_FILTER: Message = Message {
     message_id: "mb-app-import-filter",
-};
-const TOOL_IMPORT: Message = Message {
-    message_id: "mb-app-tool-import",
-};
-const TOOL_EXPORT: Message = Message {
-    message_id: "mb-app-tool-export",
 };
 const EXPORT_TITLE: Message = Message {
     message_id: "mb-app-export-title",
@@ -223,15 +175,6 @@ fn tabs(panel: &str) -> Dock {
     }
 }
 
-/// A button that submits `line` to the command line.
-fn button(label: &Message, line: impl Into<String>) -> ToolItem {
-    ToolItem::Button {
-        label: label.message_id.into(),
-        hint: None,
-        line: line.into(),
-    }
-}
-
 /// The shell configuration: the viewport in the middle, the scene list and the property grid on
 /// the right, the command line below. `seed` seeds the invocations (see [`ShellConfig::seed`]).
 ///
@@ -244,9 +187,9 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
         first: Box::new(first),
         second: Box::new(second),
     };
-    let right = split(Axis::Vertical, 0.4, tabs(OUTLINER), tabs(PROPERTIES));
+    let right = split(Axis::Vertical, 0.3, tabs(OUTLINER), tabs(PROPERTIES));
     let top = split(Axis::Horizontal, 0.75, tabs(VIEWPORT), right);
-    let root = split(Axis::Vertical, 0.8, top, tabs(COMMAND_LINE));
+    let root = split(Axis::Vertical, 0.86, top, tabs(COMMAND_LINE));
     let binding = |keys: &str, command: &str| Binding {
         keys: keys.into(),
         command: command.into(),
@@ -265,6 +208,8 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
             item(EXPORT_MESH),
         ],
     });
+    let mut registry = meshbuilder_commands::registry()?;
+    app::register(&mut registry)?;
     Ok(ShellConfig {
         layout: DockLayout::new(root, Vec::new())?,
         menu: Menu::new(menu)?,
@@ -283,34 +228,11 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
             theme: arc_ui::ThemeId::Dark,
             ..arc_ui::Appearance::default()
         },
-        toolbar: vec![
-            button(&TOOL_BOX, format!("{CREATE} box")),
-            button(&TOOL_PLANE, format!("{CREATE} plane")),
-            button(&TOOL_CYLINDER, format!("{CREATE} cylinder")),
-            button(&TOOL_SPHERE, format!("{CREATE} sphere")),
-            ToolItem::Separator,
-            button(&TOOL_EXTRUDE, EXTRUDE),
-            button(&TOOL_INSET, INSET),
-            button(&TOOL_SUBDIVIDE, SUBDIVIDE),
-            button(&TOOL_LOOP, LOOP),
-            button(&TOOL_MERGE, MERGE),
-            ToolItem::Separator,
-            button(&TOOL_DUPLICATE, DUPLICATE),
-            button(&TOOL_DELETE, DELETE),
-            button(&TOOL_UNDO, app::EDIT_UNDO),
-            button(&TOOL_REDO, app::EDIT_REDO),
-            ToolItem::Separator,
-            button(&TOOL_IMPORT, IMPORT_MESH),
-            button(&TOOL_EXPORT, EXPORT_MESH),
-            ToolItem::Separator,
-            ToolItem::ZoomExtents {
-                label: TOOL_ZOOM_EXTENTS.message_id.into(),
-            },
-        ],
-        command_tabs: Vec::new(),
+        toolbar: Vec::new(),
+        command_tabs: chrome::command_tabs(&registry),
         offer_contextual_tabs: false,
         quick_access: Vec::new(),
-        icons: Vec::new(),
+        icons: chrome::icons(),
         status: Vec::new(),
         status_text: None,
         display: None,

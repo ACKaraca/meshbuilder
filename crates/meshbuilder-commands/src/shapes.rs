@@ -1,7 +1,8 @@
 //! The shapes that `meshbuilder.primitive.create` makes: their names, their settings and the way
 //! from settings to the data of a mesh and back.
 
-use arc_base::{Error, Result};
+use arc_base::{Error, Limits, Result};
+use arc_doc::Snapshot;
 use meshbuilder_model::error::codes::SHAPE_FIELDS;
 use meshbuilder_model::generator::{
     Capsule, Cone, Gear, Generator, Grid, Icosphere, Lathe, Polyhedron, Prism, Pyramid, RoundedBox,
@@ -9,7 +10,7 @@ use meshbuilder_model::generator::{
 };
 use meshbuilder_model::operation::Length;
 use meshbuilder_model::primitive::Primitive;
-use meshbuilder_model::scene::MeshData;
+use meshbuilder_model::scene::{MeshData, SceneObject};
 use schemars::{JsonSchema, schema_for};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -270,6 +271,18 @@ pub(crate) fn data(name: &str, mut settings: Map<String, Value>) -> Result<MeshD
         }
     };
     Ok(MeshData::Primitive(primitive))
+}
+
+/// The shape of `object` and its settings, while its mesh is one that was not edited.
+#[must_use]
+pub fn shape_of(
+    snapshot: &Snapshot,
+    object: &SceneObject,
+) -> Option<(ShapeInfo, Map<String, Value>)> {
+    let data = MeshData::of(snapshot, object.mesh?, &Limits::DEFAULT).ok()?;
+    let (name, settings) = settings_of(&data).ok()?;
+    let shape = shapes().into_iter().find(|s| s.name == name)?;
+    Some((shape, settings))
 }
 
 /// The name and the settings of a shape that was not edited.

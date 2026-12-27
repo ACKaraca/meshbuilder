@@ -106,6 +106,11 @@ impl Window {
         self.click(pos);
     }
 
+    fn tool(&mut self, tab: &str, name: &str) {
+        self.press(tab);
+        self.press(name);
+    }
+
     fn answer(&mut self, text: &str) {
         self.frame(vec![egui::Event::Text(text.into())]);
         let key = |pressed| egui::Event::Key {
@@ -197,14 +202,14 @@ fn a_picked_face_is_extruded_alone() {
     let middle = window.place("\u{2068}\u{2069} viewport");
     window.frame(vec![egui::Event::PointerMoved(middle)]);
     window.frame(vec![egui::Event::Text("4".into())]);
-    window.press("Extrude");
+    window.tool("Mesh", "Extrude");
     window.answer("0.5");
     assert_eq!(window.faces(), 6);
 
     // The camera looks at the middle of the box.
-    window.press("Zoom Extents");
+    window.tool("Edit", "Zoom Extents");
     window.click(middle);
-    window.press("Extrude");
+    window.tool("Mesh", "Extrude");
     window.answer("0.5");
     assert_eq!(window.faces(), 10, "one face moved, four sides are new");
 
@@ -243,7 +248,7 @@ fn a_drag_of_an_arrow_moves_the_picked_face_by_one_command() {
     let middle = window.place("\u{2068}\u{2069} viewport");
     window.frame(vec![egui::Event::PointerMoved(middle)]);
     window.frame(vec![egui::Event::Text("4".into())]);
-    window.press("Zoom Extents");
+    window.tool("Edit", "Zoom Extents");
     window.click(middle);
 
     // A click on a handle moves and picks nothing, and Escape drops a drag.
@@ -300,7 +305,7 @@ fn a_drag_of_an_arrow_moves_the_picked_face_by_one_command() {
 fn a_rectangle_picks_components_and_a_selected_object_is_dragged() {
     let (mut window, dir) = window("region");
     let middle = window.place("\u{2068}\u{2069} viewport");
-    window.press("Zoom Extents");
+    window.tool("Edit", "Zoom Extents");
     let drag = |window: &mut Window, from: egui::Pos2, to: egui::Pos2| {
         window.button(from, true);
         window.frame(vec![egui::Event::PointerMoved(from + (to - from) * 0.5)]);
@@ -333,24 +338,24 @@ fn a_rectangle_picks_components_and_a_selected_object_is_dragged() {
     assert_eq!(window.mesh(), before);
 
     // A copy is selected at once and follows the pointer until a click, held to X by its key.
-    window.press("Duplicate");
+    window.tool("Edit", "Duplicate");
     window.frame(vec![egui::Event::PointerMoved(middle)]);
     window.frame(vec![egui::Event::Text("x".into())]);
     window.click(middle + (tip - dot));
     let both = places(&window);
     assert_eq!(both.len(), 2);
     assert!(both.contains(&moved) && both.iter().any(|p| p.x > moved.x + 0.05));
-    window.press("Delete");
+    window.tool("Edit", "Delete");
     assert_eq!(places(&window), [moved]);
 
     // A rectangle over everything picks the three faces in sight; Delete removes them.
     window.press("Faces");
     let half = egui::vec2(250.0, 200.0);
     drag(&mut window, middle - half, middle + half);
-    window.press("Delete");
+    window.tool("Edit", "Delete");
     assert_eq!(window.faces(), 3);
     // Nothing is picked any more: Delete does not fall back to the object.
-    window.press("Delete");
+    window.tool("Edit", "Delete");
     assert_eq!(window.faces(), 3);
     drop(window);
     let _ = std::fs::remove_dir_all(&dir);

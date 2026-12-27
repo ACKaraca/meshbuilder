@@ -354,7 +354,12 @@ impl MeshInteraction {
             Subject::Objects { .. } => {
                 let spec = self.registry.get(session.command());
                 spec.map_or_else(Default::default, |s| {
-                    (s.label().to_owned(), s.params_schema().clone())
+                    let mut schema = s.params_schema().clone();
+                    // The command also takes a text with a unit; the panel has a field for it.
+                    if let Some(angle) = schema.pointer_mut("/properties/angle") {
+                        *angle = json!({"type": "number", "x-arc-quantity": "angle"});
+                    }
+                    (s.label().to_owned(), schema)
                 })
             }
         }

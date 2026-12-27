@@ -11,9 +11,10 @@ use arc_ui::controls::{empty_state, primary_button, section_header};
 use arc_ui::egui::{self, Key, ScrollArea, Ui};
 use arc_ui::{Intent, LineAction, TreeCommands, TreeItem, TreeSource, TreeView};
 use arc_ui::{matches_filter, resolve};
-use meshbuilder_commands::object::{PARENT, SET_FIELD};
+use meshbuilder_commands::object::{PARENT, SET, SET_FIELD};
+use meshbuilder_commands::shapes::shape_of;
 use meshbuilder_model::scene::{self, SceneObject};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::form::{Fields, Number, Unit, label, row, vector};
 use crate::live::{Live, Request};
@@ -308,8 +309,34 @@ impl PropertiesPanel {
     }
 }
 
+/// The settings of a shape that was not edited yet.
+fn shape(
+    ui: &mut Ui,
+    cx: &mut PanelContext<'_>,
+    snapshot: &Snapshot,
+    id: ObjectId,
+    object: &SceneObject,
+) {
+    let Some((shape, settings)) = shape_of(snapshot, object) else {
+        return;
+    };
+    section_header(ui, &resolve(cx.localize, shape.label, &[]), None);
+    ui.push_id("shape", |ui| {
+        let fields = Fields::of(cx, false);
+        if let Some((name, value)) = fields.show(ui, &shape.settings, &settings) {
+            let change = Map::from_iter([(name, value)]);
+            let intent = Intent::new(SET).with("id", id.to_string());
+            cx.actions.push(Action::Line(LineAction::Invoke(
+                intent.with("settings", change),
+            )));
+        }
+    });
+    ui.separator();
+}
+
 impl Panel for PropertiesPanel {
     fn show(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
+        self.live.set_text_focus(ui.ctx().text_edit_focused());
         let (Some(view), Some(tab)) = (cx.view.as_deref(), cx.tab) else {
             return;
         };
@@ -335,7 +362,13 @@ impl Panel for PropertiesPanel {
                     empty_state(ui, &text(&NOTHING), text(&NOTHING_HINT));
                     return;
                 };
-                ui.push_id(id, |ui| self.object(ui, cx, id, &object));
+                ui.push_id(id, |ui| {
+                    // A running tool is about to end the shape: its sizes are no help then.
+                    if !self.live.form().is_some_and(|form| form.running) {
+                        shape(ui, cx, &snapshot, id, &object);
+                    }
+                    self.object(ui, cx, id, &object);
+                });
             });
     }
 }

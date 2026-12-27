@@ -24,3 +24,5 @@ mb-ui-automatic = Otomatik
 mb-ui-section-object = Nesne
 mb-ui-nothing-selected = Seçili nesne yok
 mb-ui-nothing-selected-hint = Görünümde ya da listede bir nesneye tıklayın.
+mb-ui-add-point = Bundan sonra nokta ekle
+mb-ui-remove-point = Bu noktayı kaldır

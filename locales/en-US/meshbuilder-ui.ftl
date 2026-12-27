@@ -25,3 +25,5 @@ mb-ui-automatic = Automatic
 mb-ui-section-object = Object
 mb-ui-nothing-selected = Nothing selected
 mb-ui-nothing-selected-hint = Click an object in the view or in the list.
+mb-ui-add-point = Add a point after this one
+mb-ui-remove-point = Remove this point

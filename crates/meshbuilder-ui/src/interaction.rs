@@ -235,6 +235,8 @@ pub struct MeshInteraction {
     overlays: Vec<ProductOverlay>,
     /// The command line held text in the last frame, and in this one so far: keys belong to it.
     typing: [bool; 2],
+    /// A text field had the keyboard in the frame before the last and in the last one.
+    text_focus: [bool; 2],
     pub(crate) view: Option<ViewRequest>,
     /// The files read and written, shown above the command line.
     pub(crate) files: Vec<String>,
@@ -275,6 +277,7 @@ impl MeshInteraction {
             own_axes: false,
             overlays: Vec::new(),
             typing: [false; 2],
+            text_focus: [true; 2],
             view: None,
             files: Vec::new(),
         }
@@ -804,6 +807,32 @@ impl MeshInteraction {
         }
     }
 
+    /// What the only letter in the command line stands for.
+    fn lone_key(&mut self, text: &str) -> Option<LineAction> {
+        let mut letters = text.chars();
+        let (Some(letter), None) = (letters.next(), letters.next()) else {
+            return None;
+        };
+        if self.session.is_some() {
+            return self.hold_key(letter).then_some(LineAction::ClearInput);
+        }
+        if self.line.active().is_some() {
+            return None;
+        }
+        if let Some((_, id, ..)) = MODES.iter().find(|(_, _, key, _)| *key == letter) {
+            return Some(LineAction::Submit((*id).to_owned()));
+        }
+        shortcuts::command(letter, self.mode).map(LineAction::Invoke)
+    }
+
+    /// Holds the running tool to the axis of `letter`: whether it names one.
+    fn hold_key(&mut self, letter: char) -> bool {
+        let axes = ['x', 'y', 'z'];
+        let axis = axes.iter().position(|a| letter.eq_ignore_ascii_case(a));
+        let plane = letter.is_ascii_uppercase();
+        axis.map(|axis| self.hold(Hold { axis, plane })).is_some()
+    }
+
     /// The options of the strip: of the running tool, else the modes, the handles and snapping.
     fn options(&self) -> Vec<OptionControl> {
         let option = |id: &str, label: &Message, shortcut, selected| OptionControl {
@@ -902,6 +931,10 @@ impl Interaction for MeshInteraction {
 
     fn frame(&mut self, cx: &InteractionContext<'_>) {
         self.typing = [self.typing[1], false];
+        self.text_focus = [
+            self.text_focus[1],
+            self.live.take_text_focus().unwrap_or(true),
+        ];
         if let Some(session) = &mut self.session
             && session.typed
             && !self.typing[0]
@@ -988,6 +1021,13 @@ impl Interaction for MeshInteraction {
     }
 
     fn input_changed(&mut self, cx: &InteractionContext<'_>, text: &str) -> Option<LineAction> {
+        // A key pressed beside the view lands in the line: it means the same as over the view,
+        // unless the person went to the line to type.
+        if !self.text_focus[0]
+            && let Some(action) = self.lone_key(text)
+        {
+            return Some(action);
+        }
         self.typing[1] = true;
         let pointer = self.current_pointer(cx)?;
         if let Some(session) = &mut self.session
@@ -1022,10 +1062,7 @@ impl Interaction for MeshInteraction {
             return KeyReply::Pass;
         };
         if self.session.is_some() {
-            let axis = ['x', 'y', 'z'].map(|axis| letter.eq_ignore_ascii_case(&axis));
-            if let Some(axis) = axis.iter().position(|is| *is) {
-                let plane = letter.is_ascii_uppercase();
-                self.hold(Hold { axis, plane });
+            if self.hold_key(letter) {
                 return KeyReply::Consumed;
             }
         } else if self.line.active().is_none() {

@@ -83,6 +83,7 @@ struct State {
     form: Option<Form>,
     requests: Vec<Request>,
     release: bool,
+    text_focus: Option<bool>,
 }
 
 /// The shared state.
@@ -149,6 +150,17 @@ impl Live {
     #[must_use]
     pub fn take_release(&self) -> bool {
         std::mem::take(&mut self.state().release)
+    }
+
+    /// Tells whether a text field had the keyboard when this frame was drawn.
+    pub fn set_text_focus(&self, focused: bool) {
+        self.state().text_focus = Some(focused);
+    }
+
+    /// Whether a text field had the keyboard; `None` when no panel told since the last call.
+    #[must_use]
+    pub fn take_text_focus(&self) -> Option<bool> {
+        self.state().text_focus.take()
     }
 
     /// What was asked since the last call.
