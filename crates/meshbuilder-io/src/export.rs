@@ -1,0 +1,618 @@
+//! Scene objects into mesh files.
+//!
+//! OBJ keeps the polygons, the texture coordinates and the materials, the latter in an MTL file
+//! beside it. glTF keeps the hierarchy, the placements, normals, texture coordinates and
+//! materials in one GLB file. STL and PLY hold the triangles in document coordinates.
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    reason = "vectors of f64 and counts bounded by the limits of a mesh"
+)]
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
+
+use arc_base::math::{Point3, Vector3};
+use arc_base::{Error, Limits, ObjectId, Result};
+use arc_doc::Snapshot;
+use arc_io_common::loss::{Direction, LossHeader, LossSummary};
+use arc_io_mesh::{
+    AlphaMode, Encoding, LossReport, Material as FileMaterial, MeshGroup, MeshPart, MeshScene,
+    Node, Preserved, Transform, WriteOptions, gltf, ply, stl,
+};
+use arc_mesh::{AttributeKey, Channel, TriMeshBuilder};
+use meshbuilder_model::PolyMesh;
+use meshbuilder_model::edit::corner_normals;
+use meshbuilder_model::material::{Material, Surface, materials};
+use meshbuilder_model::scene::{self, MeshData, SceneObject};
+use meshbuilder_model::transform::Matrix;
+
+use crate::{
+    ATTRIBUTES_LOST, HIERARCHY_FLATTENED, PARAMETERS_DROPPED, TRIANGULATED, add_loss, codes, color,
+};
+
+/// The format of a mesh file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Format {
+    /// OBJ with polygons, one object per scene object, and an MTL file for materials.
+    Obj,
+    /// Binary STL.
+    Stl,
+    /// Binary PLY.
+    Ply,
+    /// Binary glTF.
+    Glb,
+}
+
+impl Format {
+    /// The format of the file extension of `path`.
+    #[must_use]
+    pub fn of_path(path: &std::path::Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        match extension.as_str() {
+            "obj" => Some(Self::Obj),
+            "stl" => Some(Self::Stl),
+            "ply" => Some(Self::Ply),
+            "glb" => Some(Self::Glb),
+            _ => None,
+        }
+    }
+}
+
+/// A written mesh file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Export {
+    /// The bytes of the file.
+    pub bytes: Vec<u8>,
+    /// The bytes of the MTL file of an OBJ file with materials.
+    pub materials: Option<Vec<u8>>,
+    /// The objects written.
+    pub objects: usize,
+    /// The triangles the faces make.
+    pub triangles: usize,
+    /// What the format could not hold.
+    pub report: LossReport,
+}
+
+/// The mesh the object draws. Every export takes it from here.
+fn drawn(snapshot: &Snapshot, id: ObjectId, limits: &Limits) -> Result<Option<PolyMesh>> {
+    scene::evaluated(snapshot, id, limits)
+}
+
+/// An object to write.
+struct Item {
+    id: ObjectId,
+    object: SceneObject,
+    mesh: PolyMesh,
+    world: Matrix,
+}
+
+impl Item {
+    /// The material of each face: its own, else that of the object.
+    fn material(&self, face: usize) -> Option<ObjectId> {
+        let id = self.mesh.faces().get(face)?.0;
+        let own = self.mesh.attributes().faces.get(&id);
+        own.and_then(|a| a.material).or(self.object.material)
+    }
+
+    /// The texture coordinates of the corners of a face, if it has them.
+    fn uv(&self, face: usize) -> Option<Vec<[f64; 2]>> {
+        let (id, corners) = self.mesh.faces().get(face)?;
+        let uv = &self.mesh.attributes().faces.get(id)?.uv;
+        let known: HashMap<_, _> = uv.iter().copied().collect();
+        corners
+            .iter()
+            .map(|v| {
+                known
+                    .get(&self.mesh.vertices().get(*v as usize)?.0)
+                    .copied()
+            })
+            .collect()
+    }
+}
+
+/// Writes the scene objects `only`, or every one, as a file of `format`. Lengths are meters.
+/// An OBJ file names the MTL file `library`.
+///
+/// # Errors
+/// `mb.io.nothing_to_export` when no wanted object has a mesh, the errors of the model for an
+/// object that cannot be placed and those of the writers.
+pub fn export_mesh(
+    snapshot: &Snapshot,
+    only: Option<&[ObjectId]>,
+    format: Format,
+    library: &str,
+    limits: &Limits,
+) -> Result<Export> {
+    let ids = match only {
+        Some(ids) => ids.to_vec(),
+        None => scene::objects(snapshot)?.into_keys().collect(),
+    };
+    let mut items = Vec::new();
+    let mut losses = Vec::new();
+    for id in ids {
+        let object = SceneObject::of(snapshot, id)?;
+        let Some(mesh_id) = object.mesh else {
+            continue;
+        };
+        let primitive = matches!(
+            MeshData::of(snapshot, mesh_id, limits)?,
+            MeshData::Primitive(_) | MeshData::Generated(_)
+        );
+        let Some(mesh) = drawn(snapshot, id, limits)? else {
+            continue;
+        };
+        let item = Item {
+            id,
+            world: scene::world_matrix(snapshot, id)?,
+            object,
+            mesh,
+        };
+        let name = item.object.name.clone();
+        losses.push((PARAMETERS_DROPPED, id, name.clone(), usize::from(primitive)));
+        if format != Format::Glb {
+            let parent = !scene::ancestors(snapshot, id)?.is_empty();
+            losses.push((HIERARCHY_FLATTENED, id, name.clone(), usize::from(parent)));
+        }
+        if format != Format::Obj {
+            let polygons = item.mesh.faces().iter().filter(|(_, c)| c.len() > 3);
+            losses.push((TRIANGULATED, id, name.clone(), polygons.count()));
+        }
+        if matches!(format, Format::Stl | Format::Ply) {
+            let faces = 0..item.mesh.faces().len();
+            let kept = faces
+                .into_iter()
+                .any(|f| item.material(f).is_some() || item.uv(f).is_some());
+            losses.push((ATTRIBUTES_LOST, id, name, usize::from(kept)));
+        }
+        items.push(item);
+    }
+    let triangles = items
+        .iter()
+        .flat_map(|i| i.mesh.faces())
+        .map(|(_, c)| c.len().saturating_sub(2))
+        .fold(0_usize, usize::saturating_add);
+    if triangles == 0 {
+        return Err(Error::new(codes::NOTHING_TO_EXPORT));
+    }
+    let materials = materials(snapshot)?;
+    let mut mtl = None;
+    let (bytes, mut report) = match format {
+        Format::Obj => {
+            let (bytes, library) = obj(&items, &materials, library)?;
+            mtl = library;
+            let report = LossReport {
+                header: LossHeader::new("obj", "", Direction::Export, None),
+                summary: LossSummary::default(),
+                items: Vec::new(),
+                truncated: false,
+            };
+            (bytes, report)
+        }
+        Format::Stl | Format::Ply => {
+            let mut out = MeshScene::default();
+            for item in &items {
+                out.meshes.push(MeshPart {
+                    name: item.object.name.clone(),
+                    mesh: item.mesh.to_triangles(&item.world, limits)?,
+                    material: None,
+                    preserved: Preserved::default(),
+                });
+            }
+            let mut options = WriteOptions::with_encoding(Encoding::BinaryLittleEndian);
+            let written = if format == Format::Stl {
+                stl::write(&out, &mut options)?
+            } else {
+                merged(&mut out, limits)?;
+                ply::write(&out, &mut options)?
+            };
+            (written.bytes, written.report)
+        }
+        Format::Glb => glb(snapshot, &items, &materials, limits)?,
+    };
+    for (reason, id, name, count) in losses {
+        add_loss(&mut report, reason, id, &name, count);
+    }
+    Ok(Export {
+        bytes,
+        materials: mtl,
+        objects: items.len(),
+        triangles,
+        report,
+    })
+}
+
+/// A PLY file holds one mesh: the parts of `scene` become one.
+fn merged(scene: &mut MeshScene, limits: &Limits) -> Result<()> {
+    if scene.meshes.len() < 2 {
+        return Ok(());
+    }
+    let mut positions = Vec::new();
+    let mut triangles = Vec::new();
+    for part in &scene.meshes {
+        let base = u32::try_from(positions.len()).unwrap_or(u32::MAX);
+        positions.extend_from_slice(part.mesh.positions());
+        triangles.extend(
+            part.mesh
+                .triangles()
+                .iter()
+                .map(|t| t.map(|v| v.saturating_add(base))),
+        );
+    }
+    let mesh = TriMeshBuilder::new(positions, triangles).build(limits)?;
+    scene.meshes.truncate(1);
+    if let Some(part) = scene.meshes.first_mut() {
+        part.mesh = mesh;
+        part.name.clear();
+    }
+    Ok(())
+}
+
+/// A name as one line of an OBJ or MTL file.
+fn line(name: &str) -> String {
+    let bad = |c: char| c.is_control() || matches!(c, '#' | '\\');
+    name.replace(bad, "_").trim().to_owned()
+}
+
+/// The material used by faces without one in a file that has materials.
+const NO_MATERIAL: &str = "default";
+
+/// The OBJ file of `items` and, when any face has a material, its MTL file.
+fn obj(
+    items: &[Item],
+    materials: &BTreeMap<ObjectId, Material>,
+    library: &str,
+) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+    let used: BTreeSet<ObjectId> = items
+        .iter()
+        .flat_map(|i| (0..i.mesh.faces().len()).filter_map(|f| i.material(f)))
+        .collect();
+    let mut taken = BTreeSet::from([NO_MATERIAL.to_owned()]);
+    let mut names = BTreeMap::new();
+    for id in &used {
+        let wanted = materials
+            .get(id)
+            .map_or_else(String::new, |m| line(&m.name));
+        let wanted = if wanted.is_empty() {
+            "material".to_owned()
+        } else {
+            wanted
+        };
+        let mut name = wanted.clone();
+        let mut number = 1_usize;
+        while !taken.insert(name.clone()) {
+            number = number.saturating_add(1);
+            name = format!("{wanted} {number}");
+        }
+        names.insert(*id, name);
+    }
+    let mut out = String::new();
+    // Writing into a string does not fail.
+    if !used.is_empty() {
+        let _ = writeln!(out, "mtllib {library}");
+    }
+    let (mut vertex, mut coordinate) = (1_usize, 1_usize);
+    let mut plain = false;
+    for item in items {
+        let _ = writeln!(out, "o {}", line(&item.object.name));
+        for (_, position) in item.mesh.vertices() {
+            let p = item.world.point(position);
+            if !p.iter().all(|c| c.is_finite()) {
+                return Err(Error::new(
+                    meshbuilder_model::error::codes::TRANSFORM_OUT_OF_RANGE,
+                ));
+            }
+            let _ = writeln!(out, "v {} {} {}", p.x, p.y, p.z);
+        }
+        let mut faces: Vec<(Option<ObjectId>, usize)> = (0..item.mesh.faces().len())
+            .map(|f| (item.material(f), f))
+            .collect();
+        faces.sort_unstable();
+        let mut current = None;
+        for (material, f) in faces {
+            if !used.is_empty() && current != Some(material) {
+                let name = material.and_then(|m| names.get(&m));
+                plain |= name.is_none();
+                let _ = writeln!(out, "usemtl {}", name.map_or(NO_MATERIAL, String::as_str));
+                current = Some(material);
+            }
+            let Some((_, corners)) = item.mesh.faces().get(f) else {
+                continue;
+            };
+            let uv = item.uv(f);
+            let mut text = Vec::with_capacity(corners.len());
+            for (at, &v) in corners.iter().enumerate() {
+                let v = vertex.saturating_add(v as usize);
+                if let Some([x, y]) = uv.as_ref().and_then(|uv| uv.get(at)) {
+                    let _ = writeln!(out, "vt {x} {y}");
+                    text.push(format!("{v}/{coordinate}"));
+                    coordinate = coordinate.saturating_add(1);
+                } else {
+                    text.push(v.to_string());
+                }
+            }
+            // A mirrored face turns over, so it still faces out.
+            if item.world.is_mirrored() {
+                text.reverse();
+            }
+            let _ = writeln!(out, "f {}", text.join(" "));
+        }
+        vertex = vertex.saturating_add(item.mesh.vertices().len());
+    }
+    if used.is_empty() {
+        return Ok((out.into_bytes(), None));
+    }
+    let mut mtl = String::new();
+    let default = plain.then(|| (NO_MATERIAL, Surface::default()));
+    let own = names
+        .iter()
+        .filter_map(|(id, name)| Some((name.as_str(), materials.get(id)?.surface.clone())));
+    for (name, s) in own.chain(default) {
+        let [r, g, b] = s.color;
+        let [er, eg, eb] = s.color.map(|c| c * s.emission);
+        let _ = write!(
+            mtl,
+            "newmtl {name}\nKd {r} {g} {b}\nd {}\nKe {er} {eg} {eb}\nPm {}\nPr {}\n",
+            s.opacity, s.metallic, s.roughness
+        );
+    }
+    Ok((out.into_bytes(), Some(mtl.into_bytes())))
+}
+
+/// From the Z-up coordinates of a document to the Y-up ones of glTF.
+fn up_y(v: Vector3) -> Vector3 {
+    Vector3::new(v.x, v.z, -v.y)
+}
+
+/// From the Y-up coordinates of glTF back to those of a document.
+fn up_z(v: Vector3) -> Vector3 {
+    Vector3::new(v.x, -v.z, v.y)
+}
+
+/// The column-major matrix of a node for the placement `local` of an object.
+fn node_matrix(local: &Matrix) -> [f32; 16] {
+    let origin = local.point(&Point3::origin()).coords;
+    let column = |axis: Vector3| {
+        let image = local.point(&Point3::from(up_z(axis))).coords - origin;
+        up_y(image)
+    };
+    let columns = [
+        column(Vector3::x()),
+        column(Vector3::y()),
+        column(Vector3::z()),
+        up_y(origin),
+    ];
+    let mut out = [0.0; 16];
+    for (i, slot) in (0_usize..).zip(&mut out) {
+        let (c, r) = (i / 4, i % 4);
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "glTF holds single precision"
+        )]
+        let value = columns
+            .get(c)
+            .and_then(|v| v.get(r))
+            .copied()
+            .unwrap_or(0.0) as f32;
+        *slot = if i == 15 { 1.0 } else { value };
+    }
+    out
+}
+
+/// One primitive being filled: the corners as vertices of their own where they differ.
+#[derive(Default)]
+struct Primitive {
+    positions: Vec<Point3>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    triangles: Vec<[u32; 3]>,
+    known: HashMap<(u32, [u32; 3], [u32; 2]), u32>,
+}
+
+/// The parts of the mesh of `item`, one per material, with normals and texture coordinates.
+fn primitives(
+    item: &Item,
+    material_names: &BTreeMap<ObjectId, String>,
+    limits: &Limits,
+) -> Result<Vec<MeshPart>> {
+    let normals = corner_normals(&item.mesh);
+    let mut groups: BTreeMap<(Option<ObjectId>, bool), Primitive> = BTreeMap::new();
+    for (f, (_, corners)) in item.mesh.faces().iter().enumerate() {
+        let uv = item.uv(f);
+        let group = groups.entry((item.material(f), uv.is_some())).or_default();
+        for triangle in item.mesh.triangulate_face(corners) {
+            let mut out = [0; 3];
+            for (slot, v) in out.iter_mut().zip(triangle) {
+                let at = corners.iter().position(|c| *c == v).unwrap_or(0);
+                let normal = normals.get(f).and_then(|n| n.get(at));
+                let normal = up_y(normal.copied().unwrap_or_else(Vector3::z));
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "glTF holds single precision"
+                )]
+                let normal = [normal.x as f32, normal.y as f32, normal.z as f32];
+                // glTF counts the second coordinate from the top.
+                let at = uv.as_ref().and_then(|uv| uv.get(at));
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "glTF holds single precision"
+                )]
+                let at = at.map_or([0.0; 2], |&[x, y]| [x as f32, (1.0 - y) as f32]);
+                let key = (v, normal.map(f32::to_bits), at.map(f32::to_bits));
+                let next = u32::try_from(group.positions.len()).unwrap_or(u32::MAX);
+                *slot = *group.known.entry(key).or_insert_with(|| {
+                    let position = item.mesh.vertices().get(v as usize).map(|v| v.1);
+                    let position = position.unwrap_or_else(Point3::origin);
+                    group.positions.push(Point3::from(up_y(position.coords)));
+                    group.normals.push(normal);
+                    group.uvs.push(at);
+                    next
+                });
+            }
+            group.triangles.push(out);
+        }
+    }
+    groups
+        .into_iter()
+        .map(|((material, has_uv), group)| {
+            let mut builder = TriMeshBuilder::new(group.positions, group.triangles)
+                .channel(AttributeKey::Normal, Channel::Vec3(group.normals));
+            if has_uv {
+                builder = builder.channel(AttributeKey::Uv(0), Channel::Vec2(group.uvs));
+            }
+            Ok(MeshPart {
+                name: String::new(),
+                mesh: builder.build(limits)?,
+                material: material.and_then(|m| material_names.get(&m).cloned()),
+                preserved: Preserved::default(),
+            })
+        })
+        .collect()
+}
+
+/// The GLB file of `items`, with a node for each of them and for each object above them.
+fn glb(
+    snapshot: &Snapshot,
+    items: &[Item],
+    materials: &BTreeMap<ObjectId, Material>,
+    limits: &Limits,
+) -> Result<(Vec<u8>, LossReport)> {
+    let mut file = MeshScene::default();
+    let used: BTreeSet<ObjectId> = items
+        .iter()
+        .flat_map(|i| (0..i.mesh.faces().len()).filter_map(|f| i.material(f)))
+        .collect();
+    let mut names = BTreeMap::new();
+    let mut emissive = Vec::new();
+    for (index, id) in used.iter().enumerate() {
+        let Some(material) = materials.get(id) else {
+            continue;
+        };
+        let s = &material.surface;
+        let base = s.color.map(color::linear);
+        // The writer finds a material by its name, so two of one name need another.
+        let mut name = material.name.clone();
+        while names.values().any(|n| *n == name) {
+            name.push('_');
+        }
+        names.insert(*id, name.clone());
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "glTF holds single precision"
+        )]
+        let single = |v: f64| v as f32;
+        let mut preserved = Preserved::default();
+        if s.emission > 0.0 {
+            emissive.push((index, base.map(|c| c * s.emission.min(1.0))));
+            if s.emission > 1.0 {
+                preserved.extensions = Some(
+                    serde_json::json!({
+                        "KHR_materials_emissive_strength": {"emissiveStrength": s.emission}
+                    })
+                    .to_string(),
+                );
+            }
+        }
+        let [r, g, b] = base.map(single);
+        file.materials.push(FileMaterial {
+            name,
+            base_color_factor: Some([r, g, b, single(s.opacity)]),
+            metallic_factor: Some(single(s.metallic)),
+            roughness_factor: Some(single(s.roughness)),
+            alpha_mode: (s.opacity < 1.0).then_some(AlphaMode::Blend),
+            preserved,
+            ..FileMaterial::default()
+        });
+    }
+    // The objects written and everything above them, so that each stays where it is.
+    let mut nodes: BTreeMap<ObjectId, Option<&Item>> = BTreeMap::new();
+    for item in items {
+        for above in scene::ancestors(snapshot, item.id)? {
+            nodes.entry(above).or_insert(None);
+        }
+        nodes.insert(item.id, Some(item));
+    }
+    let index: BTreeMap<ObjectId, usize> = nodes.keys().copied().zip(0..).collect();
+    let mut children = vec![Vec::new(); nodes.len()];
+    for (&id, &at) in &index {
+        match scene::ancestors(snapshot, id)?.first() {
+            Some(parent) => {
+                if let Some(list) = index.get(parent).and_then(|p| children.get_mut(*p)) {
+                    list.push(at);
+                }
+            }
+            None => file.roots.push(at),
+        }
+    }
+    for ((id, item), children) in nodes.into_iter().zip(children) {
+        let object = SceneObject::of(snapshot, id)?;
+        let mesh = match item {
+            Some(item) => {
+                let first = file.meshes.len();
+                file.meshes.extend(primitives(item, &names, limits)?);
+                file.mesh_groups.push(MeshGroup {
+                    name: object.name.clone(),
+                    primitives: (first..file.meshes.len()).collect(),
+                    preserved: Preserved::default(),
+                });
+                Some(file.mesh_groups.len().saturating_sub(1))
+            }
+            None => None,
+        };
+        file.nodes.push(Node {
+            name: object.name,
+            transform: Transform::Matrix(node_matrix(&object.placement.matrix())),
+            mesh,
+            children,
+            ..Node::default()
+        });
+    }
+    let mut options = WriteOptions::with_encoding(Encoding::BinaryLittleEndian);
+    let written = gltf::write(&file, &mut options)?;
+    let bytes = if emissive.is_empty() {
+        written.bytes
+    } else {
+        with_emission(&written.bytes, &emissive)?
+    };
+    Ok((bytes, written.report))
+}
+
+/// The JSON of a GLB file or of a glTF file.
+pub(crate) fn gltf_json(bytes: &[u8]) -> Option<(serde_json::Value, &[u8])> {
+    if !bytes.starts_with(b"glTF") {
+        return Some((serde_json::from_slice(bytes).ok()?, &[]));
+    }
+    let length = u32::from_le_bytes(bytes.get(12..16)?.try_into().ok()?);
+    let end = 20_usize.checked_add(usize::try_from(length).ok()?)?;
+    let json = serde_json::from_slice(bytes.get(20..end)?).ok()?;
+    Some((json, bytes.get(end..)?))
+}
+
+/// `glb` with the emissive color of the materials, which the writer of `arc-io-mesh` leaves out.
+fn with_emission(glb: &[u8], emissive: &[(usize, [f64; 3])]) -> Result<Vec<u8>> {
+    let invalid = || Error::new(arc_io_mesh::codes::MESH_WRITE_VALUE_INVALID);
+    let (mut document, rest) = gltf_json(glb).ok_or_else(invalid)?;
+    for (index, factor) in emissive {
+        let material = document
+            .get_mut("materials")
+            .and_then(|m| m.get_mut(index))
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or_else(invalid)?;
+        material.insert("emissiveFactor".to_owned(), serde_json::json!(factor));
+    }
+    let mut json = serde_json::to_vec(&document).map_err(|_| invalid())?;
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let total = 20_usize
+        .saturating_add(json.len())
+        .saturating_add(rest.len());
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(glb.get(..8).ok_or_else(invalid)?);
+    for length in [total, json.len()] {
+        out.extend_from_slice(&u32::try_from(length).map_err(|_| invalid())?.to_le_bytes());
+    }
+    out.extend_from_slice(glb.get(16..20).ok_or_else(invalid)?);
+    out.extend_from_slice(&json);
+    out.extend_from_slice(rest);
+    Ok(out)
+}

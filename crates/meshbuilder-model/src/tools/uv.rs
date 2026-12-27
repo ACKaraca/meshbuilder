@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::faces_or_all;
 use crate::attributes::edge_key;
-use crate::edit::{Links, face_normals, key, middle};
+use crate::edit::{Links, Sets, face_normals, key, middle};
 use crate::error::codes;
 use crate::identity::ComponentId;
 use crate::mesh::{PolyMesh, sides};
@@ -253,36 +253,6 @@ impl Operation for ProjectUv {
 
 /// A piece of the surface in the plane: faces with the coordinates of their corners.
 type Island = Vec<(usize, Vec<[f64; 2]>)>;
-
-/// Where each set of `len` items ends up.
-struct Sets(Vec<usize>);
-
-impl Sets {
-    fn new(len: usize) -> Self {
-        Self((0..len).collect())
-    }
-
-    fn find(&mut self, mut at: usize) -> usize {
-        while let Some(&up) = self.0.get(at) {
-            if up == at {
-                break;
-            }
-            let above = self.0.get(up).copied().unwrap_or(up);
-            if let Some(slot) = self.0.get_mut(at) {
-                *slot = above;
-            }
-            at = above;
-        }
-        at
-    }
-
-    fn join(&mut self, a: usize, b: usize) {
-        let (a, b) = (self.find(a), self.find(b));
-        if let Some(slot) = self.0.get_mut(a.max(b)) {
-            *slot = a.min(b);
-        }
-    }
-}
 
 /// Puts the islands into the unit square in shelves, `margin` apart, the tallest first. They keep
 /// their sizes relative to each other.

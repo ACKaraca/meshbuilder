@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use arc_base::math::{Point3, Vector3};
 use arc_base::{Error, Limits, Result};
 
-use crate::attributes::{Attributes, FaceAttributes, edge_key};
+use crate::attributes::{Attributes, FaceAttributes, Shading, edge_key};
 use crate::error::codes;
 use crate::identity::{ComponentId, IdSpace, Inputs};
 use crate::mesh::{PolyMesh, newell, sides};
@@ -406,4 +406,115 @@ pub(crate) fn pruned(mesh: &PolyMesh, mut attributes: Attributes) -> Attributes 
         attributes.edges.retain(|key, _| edges.contains(key));
     }
     attributes
+}
+
+/// Where each set of `len` items ends up.
+pub(crate) struct Sets(Vec<usize>);
+
+impl Sets {
+    pub(crate) fn new(len: usize) -> Self {
+        Self((0..len).collect())
+    }
+
+    pub(crate) fn find(&mut self, mut at: usize) -> usize {
+        while let Some(&up) = self.0.get(at) {
+            if up == at {
+                break;
+            }
+            let above = self.0.get(up).copied().unwrap_or(up);
+            if let Some(slot) = self.0.get_mut(at) {
+                *slot = above;
+            }
+            at = above;
+        }
+        at
+    }
+
+    pub(crate) fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.find(a), self.find(b));
+        if let Some(slot) = self.0.get_mut(a.max(b)) {
+            *slot = a.min(b);
+        }
+    }
+}
+
+/// The largest turn between two faces that automatic shading smooths over.
+const SMOOTH_ANGLE: f64 = std::f64::consts::PI / 6.0;
+
+/// The normal of every corner of every face, as the shading of the faces and the sharp edges ask:
+/// the normals of the faces that are smoothly joined about a vertex, weighted by their angles.
+#[must_use]
+pub fn corner_normals(mesh: &PolyMesh) -> Vec<Vec<Vector3>> {
+    let faces = face_normals(mesh);
+    let mut starts = Vec::with_capacity(faces.len());
+    let mut total = 0;
+    for (_, corners) in mesh.faces() {
+        starts.push(total);
+        total += corners.len();
+    }
+    let corner = |f: usize, v: u32| {
+        let at = mesh.faces().get(f)?.1.iter().position(|c| *c == v)?;
+        Some(starts.get(f)? + at)
+    };
+    let shading = |f: usize| {
+        let face = mesh.faces().get(f);
+        face.map_or_else(Shading::default, |(id, _)| {
+            mesh.attributes().face(*id).shading
+        })
+    };
+    let id = |v: u32| mesh.vertices().get(v as usize).map(|v| v.0);
+    let mut joined = Sets::new(total);
+    for (&edge, at) in &Links::of(mesh).edges {
+        let &[a, b] = at.as_slice() else {
+            continue;
+        };
+        let (Some(va), Some(vb)) = (id(edge[0]), id(edge[1])) else {
+            continue;
+        };
+        let smooth = match (shading(a), shading(b)) {
+            (Shading::Flat, _) | (_, Shading::Flat) => false,
+            (Shading::Smooth, Shading::Smooth) => true,
+            _ => faces
+                .get(a)
+                .zip(faces.get(b))
+                .is_some_and(|(a, b)| a.angle(b) <= SMOOTH_ANGLE),
+        };
+        if smooth && !mesh.attributes().edge([va, vb]).sharp {
+            for v in edge {
+                if let (Some(a), Some(b)) = (corner(a, v), corner(b, v)) {
+                    joined.join(a, b);
+                }
+            }
+        }
+    }
+    let mut sums = vec![Vector3::zeros(); total];
+    let mut at = 0;
+    for ((_, corners), normal) in mesh.faces().iter().zip(&faces) {
+        let points = mesh.corner_positions(corners);
+        let before = points.iter().cycle().skip(points.len().saturating_sub(1));
+        let after = points.iter().cycle().skip(1);
+        for ((p, a), b) in points.iter().zip(before).zip(after) {
+            let angle = (a - p).angle(&(b - p));
+            let root = joined.find(at);
+            if let (Some(sum), true) = (sums.get_mut(root), angle.is_finite()) {
+                *sum += normal * angle;
+            }
+            at += 1;
+        }
+    }
+    let mut at = 0;
+    mesh.faces()
+        .iter()
+        .zip(&faces)
+        .map(|((_, corners), &face)| {
+            corners
+                .iter()
+                .map(|_| {
+                    let sum = sums.get(joined.find(at)).copied().unwrap_or(face);
+                    at += 1;
+                    sum.try_normalize(1.0e-9).unwrap_or(face)
+                })
+                .collect()
+        })
+        .collect()
 }
