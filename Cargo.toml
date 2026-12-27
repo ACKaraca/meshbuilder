@@ -15,17 +15,17 @@ publish = false
 # Third-party versions follow the arc-core lock; every crate listed must also appear in
 # xtask/layers.toml.
 [workspace.dependencies]
-arc-base = { git = "https://github.com/ACKaraca/arc-core", rev = "e3a9fb99ae7746ed205d85e004354e3969031738" }
-arc-geom = { git = "https://github.com/ACKaraca/arc-core", rev = "e3a9fb99ae7746ed205d85e004354e3969031738" }
-arc-mesh = { git = "https://github.com/ACKaraca/arc-core", rev = "e3a9fb99ae7746ed205d85e004354e3969031738" }
-arc-solve = { git = "https://github.com/ACKaraca/arc-core", rev = "e3a9fb99ae7746ed205d85e004354e3969031738" }
-arc-doc = { git = "https://github.com/ACKaraca/arc-core", rev = "e3a9fb99ae7746ed205d85e004354e3969031738" }
-arc-command = { git = "https://github.com/ACKaraca/arc-core", rev = "e3a9fb99ae7746ed205d85e004354e3969031738" }
-arc-gpu = { git = "https://github.com/ACKaraca/arc-core", rev = "e3a9fb99ae7746ed205d85e004354e3969031738" }
-arc-ui = { git = "https://github.com/ACKaraca/arc-core", rev = "e3a9fb99ae7746ed205d85e004354e3969031738" }
-arc-app = { git = "https://github.com/ACKaraca/arc-core", rev = "e3a9fb99ae7746ed205d85e004354e3969031738" }
-arc-io-common = { git = "https://github.com/ACKaraca/arc-core", rev = "e3a9fb99ae7746ed205d85e004354e3969031738" }
-arc-io-mesh = { git = "https://github.com/ACKaraca/arc-core", rev = "e3a9fb99ae7746ed205d85e004354e3969031738" }
+arc-base = { git = "https://github.com/ACKaraca/arc-core", rev = "6604ac9668d99a81f1977c273aa2b0218b437d9d" }
+arc-geom = { git = "https://github.com/ACKaraca/arc-core", rev = "6604ac9668d99a81f1977c273aa2b0218b437d9d" }
+arc-mesh = { git = "https://github.com/ACKaraca/arc-core", rev = "6604ac9668d99a81f1977c273aa2b0218b437d9d" }
+arc-solve = { git = "https://github.com/ACKaraca/arc-core", rev = "6604ac9668d99a81f1977c273aa2b0218b437d9d" }
+arc-doc = { git = "https://github.com/ACKaraca/arc-core", rev = "6604ac9668d99a81f1977c273aa2b0218b437d9d" }
+arc-command = { git = "https://github.com/ACKaraca/arc-core", rev = "6604ac9668d99a81f1977c273aa2b0218b437d9d" }
+arc-gpu = { git = "https://github.com/ACKaraca/arc-core", rev = "6604ac9668d99a81f1977c273aa2b0218b437d9d" }
+arc-ui = { git = "https://github.com/ACKaraca/arc-core", rev = "6604ac9668d99a81f1977c273aa2b0218b437d9d" }
+arc-app = { git = "https://github.com/ACKaraca/arc-core", rev = "6604ac9668d99a81f1977c273aa2b0218b437d9d" }
+arc-io-common = { git = "https://github.com/ACKaraca/arc-core", rev = "6604ac9668d99a81f1977c273aa2b0218b437d9d" }
+arc-io-mesh = { git = "https://github.com/ACKaraca/arc-core", rev = "6604ac9668d99a81f1977c273aa2b0218b437d9d" }
 
 # Image decoding in tests and PNG output only; every other format stays off (as in arc-core).
 image = { version = "0.25.10", default-features = false, features = ["png"] }
