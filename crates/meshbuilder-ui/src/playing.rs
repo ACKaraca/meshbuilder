@@ -5,6 +5,7 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use arc_app::shell::{InteractionContext, ViewRequest};
+use arc_base::math::Point3;
 use arc_base::{Error, ObjectId, Result};
 use arc_command::Outcome;
 use arc_command::error::codes::PARAMS_INVALID;
@@ -66,9 +67,23 @@ fn params(value: Value) -> Map<String, Value> {
     }
 }
 
+/// Where a camera that shows `view` stands. The eye of a parallel view may be anywhere behind
+/// what it shows and is often very far; the camera comes close enough to be seen beside it.
+// shortcut: cuts off what lies more than three view heights in front of the target, measure the
+// scene when that is seen.
+fn eye_of(view: &ViewFrame) -> Point3 {
+    let (eye, target) = (view.eye(), view.target());
+    match view.projection() {
+        Projection::Orthographic { height } if (eye - target).norm() > 3.0 * height => {
+            target - view.forward() * (3.0 * height)
+        }
+        _ => eye,
+    }
+}
+
 /// Where `view` stands, what it looks at and its lens, as the parameters of a camera.
 fn taken_from(view: &ViewFrame) -> Map<String, Value> {
-    let (eye, target) = (view.eye(), view.target());
+    let (eye, target) = (eye_of(view), view.target());
     let settings = match view.projection() {
         Projection::Perspective { vertical_fov } => {
             json!({"kind": "perspective", "fov": vertical_fov})
@@ -288,7 +303,7 @@ impl MeshInteraction {
             taken.insert("id".into(), id.to_string().into());
             return self.run(cx, SET_CAMERA, taken).map(|_| ());
         }
-        let mut world = camera_placement(cx.camera().eye(), cx.camera().target())?.matrix();
+        let mut world = camera_placement(eye_of(cx.camera()), cx.camera().target())?.matrix();
         if let Some(parent) = scene::ancestors(&snapshot, id)?.first() {
             let above = world_matrix_at(&snapshot, *parent, f64::from(frame))?;
             world = above.inverse()?.after(&world);

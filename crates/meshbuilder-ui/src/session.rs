@@ -388,11 +388,22 @@ impl Session {
     }
 
     /// Takes typed numbers for the setting the drag changes: a length, an angle in degrees, a
-    /// factor, or for a way up to three lengths separated by `;`.
+    /// factor, or for a way up to three lengths separated by `;`. A leading `x`, `y` or `z`
+    /// names the axis.
     ///
     /// # Errors
     /// The errors of the quantity parser.
     pub fn type_in(&mut self, text: &str, pointer: &Pointer) -> Result<()> {
+        // `x1` holds the drag to the axis first, as the key does.
+        let text = text.trim_start();
+        let named = ['x', 'y', 'z'].iter().position(|a| text.starts_with(*a));
+        let text = match named {
+            Some(axis) if self.cut.is_none() => {
+                self.hold = Some(Hold { axis, plane: false });
+                text.get(1..).unwrap_or_default()
+            }
+            _ => text,
+        };
         let length = |text: &str| parse_quantity(text, Dimension::LENGTH);
         let degrees = |text: &str| {
             let number = text.trim().trim_end_matches('\u{b0}').replace(',', ".");

@@ -84,7 +84,7 @@ const MESH: &[Tools] = tools![
         "meshbuilder.mesh.subdivide", "subdivide";
     ]
     message_id: "mb-app-group-cut" => [
-        "meshbuilder.mesh.knife", "!knife";
+        "meshbuilder.mesh.knife", "!knife", message_id: "mb-app-tool-knife";
         "meshbuilder.mesh.slice", "slice";
         "meshbuilder.mesh.connect", "connect";
         "meshbuilder.mesh.split_edges", "split-edges";

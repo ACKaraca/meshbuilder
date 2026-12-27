@@ -348,6 +348,12 @@ fn a_rectangle_picks_components_and_a_selected_object_is_dragged() {
     let both = places(&window);
     assert_eq!(both.len(), 2);
     assert!(both.contains(&moved) && both.iter().any(|p| p.x > moved.x + 0.05));
+    // An axis and a length typed in one go.
+    window.frame(vec![egui::Event::Text("g".into())]);
+    window.frame(vec![egui::Event::Text("y0.5".into())]);
+    key(&mut window, egui::Key::Enter);
+    let typed = places(&window);
+    assert!(typed.iter().any(|p| (p.y - 0.5).abs() < 1e-9), "{typed:?}");
     window.tool("Edit", "Delete");
     assert_eq!(places(&window), [moved]);
 

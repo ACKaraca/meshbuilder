@@ -432,7 +432,7 @@ fn field(
     if is_type(schema, "array")
         && let Some(numbers) = three(value)
     {
-        if name.contains("color") {
+        if name.contains("color") || name == "background" {
             return color(ui, name, numbers, cx.live);
         }
         let unit = if PLACES.contains(&name) {
@@ -534,18 +534,27 @@ impl<'a> Fields<'a> {
                 if !optional || names_object {
                     return field(ui, self, name, &text, inner, &value);
                 }
-                let mut automatic = value.is_null();
-                let shown = resolve(self.localize, AUTOMATIC.message_id, &[]);
-                let given = !automatic;
-                if ui.checkbox(&mut automatic, shown).changed() {
-                    let start = if is_type(inner, "array") {
-                        json!([0.0, 0.0, 0.0])
-                    } else {
-                        json!(0)
-                    };
-                    return Some(if automatic { Value::Null } else { start });
-                }
-                given.then(|| field(ui, self, name, &text, inner, &value))?
+                // Three numbers need the whole row, below the check box.
+                let layout = if is_type(inner, "array") {
+                    egui::Layout::top_down(egui::Align::Min)
+                } else {
+                    egui::Layout::left_to_right(egui::Align::Center)
+                };
+                ui.with_layout(layout, |ui| {
+                    let mut automatic = value.is_null();
+                    let shown = resolve(self.localize, AUTOMATIC.message_id, &[]);
+                    let given = !automatic;
+                    if ui.checkbox(&mut automatic, shown).changed() {
+                        let start = if is_type(inner, "array") {
+                            json!([0.0, 0.0, 0.0])
+                        } else {
+                            json!(0)
+                        };
+                        return Some(if automatic { Value::Null } else { start });
+                    }
+                    given.then(|| field(ui, self, name, &text, inner, &value))?
+                })
+                .inner
             });
             if let Some(value) = changed {
                 out = Some((name.clone(), value));

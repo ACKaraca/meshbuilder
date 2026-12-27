@@ -111,7 +111,7 @@ struct State {
     form: Option<Form>,
     requests: Vec<Request>,
     release: bool,
-    text_focus: Option<bool>,
+    text_focus: Option<[bool; 2]>,
     display: Display,
     /// The shown frame; `None` before one was chosen.
     frame: Option<i32>,
@@ -218,14 +218,15 @@ impl Live {
         self.state().playing = playing;
     }
 
-    /// Tells whether a text field had the keyboard when this frame was drawn.
-    pub fn set_text_focus(&self, focused: bool) {
-        self.state().text_focus = Some(focused);
+    /// Tells whether a text field had the keyboard when this frame was drawn, and whether a
+    /// button of the mouse went down.
+    pub fn set_text_focus(&self, focused: bool, pressed: bool) {
+        self.state().text_focus = Some([focused, pressed]);
     }
 
-    /// Whether a text field had the keyboard; `None` when no panel told since the last call.
+    /// Whether a text field had the keyboard and a button went down; `None` when no panel told since the last call.
     #[must_use]
-    pub fn take_text_focus(&self) -> Option<bool> {
+    pub fn take_text_focus(&self) -> Option<[bool; 2]> {
         self.state().text_focus.take()
     }
 

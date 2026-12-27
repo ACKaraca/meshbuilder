@@ -131,3 +131,4 @@ mb-app-group-pictures = Pictures
 mb-app-sequence-title = Save picture sequence
 mb-app-display-lit = Light and shadow
 mb-app-display-lit-hint = Shows the faces under sun and sky with cast shadows, as a saved picture does.
+mb-app-tool-knife = Knife

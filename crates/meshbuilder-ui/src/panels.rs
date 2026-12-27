@@ -364,7 +364,7 @@ impl PropertiesPanel {
 /// panel in front of the property group does this.
 pub(crate) fn keyboard(live: &Live, ui: &Ui) {
     let writes = ui.ctx().text_edit_focused();
-    live.set_text_focus(writes);
+    live.set_text_focus(writes, ui.input(|i| i.pointer.any_pressed()));
     if !writes && ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
         live.ask(Request::Back);
     }

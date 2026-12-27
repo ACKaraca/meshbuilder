@@ -270,6 +270,8 @@ pub struct MeshInteraction {
     typing: [bool; 2],
     /// A text field had the keyboard in the frame before the last and in the last one.
     text_focus: [bool; 2],
+    /// The pointer moved in the view since a text field got the keyboard.
+    back_in_view: bool,
     pub(crate) view: Option<ViewRequest>,
     /// The brush, while one is taken up.
     pub(crate) sculpting: Option<Sculpting>,
@@ -327,6 +329,7 @@ impl MeshInteraction {
             overlays: Vec::new(),
             typing: [false; 2],
             text_focus: [true; 2],
+            back_in_view: false,
             view: None,
             sculpting: None,
             brush: Brush::default(),
@@ -498,9 +501,10 @@ impl MeshInteraction {
         if !std::mem::take(&mut self.dirty) {
             return;
         }
-        let (Some(pointer), Ok(document)) = (self.current_pointer(cx), cx.document()) else {
+        let Ok(document) = cx.document() else {
             return;
         };
+        let pointer = self.current_pointer(cx);
         let snapshot = document.snapshot();
         let target = (self.snap == Snap::Vertex)
             .then(|| self.snap_target(&snapshot, &pointer))
@@ -558,15 +562,16 @@ impl MeshInteraction {
     }
 
     /// The pointer, or the middle of the view before the first event over it.
-    fn current_pointer(&self, cx: &InteractionContext<'_>) -> Option<Pointer> {
+    fn current_pointer(&self, cx: &InteractionContext<'_>) -> Pointer {
         let camera = *cx.camera();
-        let height = self.height?;
-        Some(Pointer {
+        // Before the pointer was over the view its height is unknown; typed values do not need it.
+        let height = self.height.unwrap_or(600.0);
+        Pointer {
             camera,
             at: self.pointer.map_or(camera.target(), |p| p.at),
             pixels_per_unit: height / view_height(&camera),
             through: self.live.display().shows_behind(),
-        })
+        }
     }
 
     /// The handles where they stand; none while a tool runs.
@@ -725,9 +730,10 @@ impl MeshInteraction {
 
     /// The axis a running drag is held to and its value.
     fn show_value(&self, cx: &InteractionContext<'_>) -> Vec<ProductOverlay> {
-        let (Some(session), Some(pointer)) = (&self.session, self.current_pointer(cx)) else {
+        let Some(session) = &self.session else {
             return Vec::new();
         };
+        let pointer = self.current_pointer(cx);
         let mut out = session.cut.as_ref().map_or_else(Vec::new, Cut::overlays);
         let held = session.hold.map(|h| (h.axis, h.plane));
         for (index, (axis, (_, color))) in session.axes.iter().zip(AXES).enumerate() {
@@ -1008,6 +1014,7 @@ impl Interaction for MeshInteraction {
         };
         self.height = Some(pixels_per_unit * view_height(cx.camera()));
         self.pointer = Some(pointer);
+        self.back_in_view = true;
         if event.kind == PointerKind::Press {
             self.grabbed = false;
         }
@@ -1053,10 +1060,12 @@ impl Interaction for MeshInteraction {
 
     fn frame(&mut self, cx: &InteractionContext<'_>) {
         self.typing = [self.typing[1], false];
-        self.text_focus = [
-            self.text_focus[1],
-            self.live.take_text_focus().unwrap_or(true),
-        ];
+        let [writes, pressed] = self.live.take_text_focus().unwrap_or([true, false]);
+        self.text_focus = [self.text_focus[1], writes];
+        // A press in the view is followed by its release there, which sets this again.
+        if pressed || self.text_focus == [false, true] {
+            self.back_in_view = false;
+        }
         if let Some(session) = &mut self.session
             && session.typed
             && !self.typing[0]
@@ -1076,8 +1085,8 @@ impl Interaction for MeshInteraction {
         self.live.set_form(brush.or_else(|| self.form(revision)));
         self.overlays = self.show_band(cx.camera());
         self.overlays.extend(self.show_value(cx));
-        if let (Some(gizmo), Some(pointer)) = (self.gizmo(cx.read_only()), self.current_pointer(cx))
-        {
+        if let Some(gizmo) = self.gizmo(cx.read_only()) {
+            let pointer = self.current_pointer(cx);
             self.overlays.extend(gizmo.overlays(&pointer, self.hot));
         }
         if let Some(sculpting) = &self.sculpting {
@@ -1140,7 +1149,8 @@ impl Interaction for MeshInteraction {
         if self.line.active().is_none() && self.option(cx, &command)? {
             return Ok(());
         }
-        if let (Some(session), Some(pointer)) = (&mut self.session, self.pointer) {
+        let pointer = self.current_pointer(cx);
+        if let Some(session) = &mut self.session {
             match &action {
                 LineAction::Submit(text) => {
                     self.live.release_keys();
@@ -1167,14 +1177,15 @@ impl Interaction for MeshInteraction {
 
     fn input_changed(&mut self, cx: &InteractionContext<'_>, text: &str) -> Option<LineAction> {
         // A key pressed beside the view lands in the line: it means the same as over the view,
-        // unless the person went to the line to type.
-        if !self.text_focus[0]
+        // unless the person went to the line to type and did not come back to the view: the line
+        // keeps the keyboard after a command.
+        if (!self.text_focus[0] || self.back_in_view)
             && let Some(action) = self.lone_key(text)
         {
             return Some(action);
         }
         self.typing[1] = true;
-        let pointer = self.current_pointer(cx)?;
+        let pointer = self.current_pointer(cx);
         if let Some(session) = &mut self.session
             && session.type_in(text, &pointer).is_ok()
         {
