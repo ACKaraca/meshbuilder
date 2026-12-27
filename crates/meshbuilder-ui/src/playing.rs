@@ -1,8 +1,13 @@
 //! The shown frame in the viewport: what moves is drawn again, keys are made where objects stand,
 //! and the picture can follow a camera.
 
+use std::ops::RangeInclusive;
+use std::path::PathBuf;
+
 use arc_app::shell::{InteractionContext, ViewRequest};
 use arc_base::{Error, ObjectId, Result};
+use arc_command::Outcome;
+use arc_command::error::codes::PARAMS_INVALID;
 use arc_geom::view::{Projection, ViewFrame};
 use meshbuilder_commands::animation::{DELETE_KEYS, FOLLOW_PATH, SET_KEY};
 use meshbuilder_commands::scene::{CREATE_CAMERA, SET_CAMERA, SET_SCENE};
@@ -17,6 +22,7 @@ use serde_json::{Map, Value, json};
 use crate::error::codes;
 use crate::interaction::MeshInteraction;
 use crate::live::Live;
+use crate::picture::{PICTURE, add_view, frames_of, numbered};
 
 /// The texts of the buttons beside the commands: playing and stepping, keys and cameras.
 pub(crate) const PLAY: &str = "animation.play";
@@ -76,7 +82,75 @@ fn taken_from(view: &ViewFrame) -> Map<String, Value> {
     }))
 }
 
+/// The pictures of a sequence: one is taken with every frame of the window, which shows them pass
+/// and stays usable.
+#[derive(Debug)]
+pub(crate) struct Recording {
+    path: PathBuf,
+    /// The size and the view.
+    params: Map<String, Value>,
+    frames: RangeInclusive<i32>,
+}
+
 impl MeshInteraction {
+    /// Takes the first picture of the sequence `params`; [`Self::record`] takes the others.
+    pub(crate) fn start_recording(
+        &mut self,
+        cx: &InteractionContext<'_>,
+        mut params: Map<String, Value>,
+    ) -> Result<Outcome> {
+        let mut number = |name: &str| {
+            let value = params.remove(name).filter(|v| !v.is_null());
+            let value = value.map(serde_json::from_value::<i32>).transpose();
+            value.map_err(|e| Error::new(PARAMS_INVALID).with_source(e))
+        };
+        let (start, end) = (number("start")?, number("end")?);
+        let settings = SceneSettings::of(&cx.document()?.snapshot())?.1;
+        let mut frames = frames_of(&settings, start, end)?;
+        let path = params.remove("path");
+        let path = path.as_ref().and_then(Value::as_str).unwrap_or_default();
+        // The view of the window at the start serves all pictures.
+        add_view(&mut params, &cx.document()?.snapshot(), cx.camera());
+        self.live.set_playing(false);
+        let first = frames.next().unwrap_or(settings.start);
+        let recording = Recording {
+            path: path.into(),
+            params,
+            frames,
+        };
+        let outcome = self.take_picture(cx, &recording, first)?;
+        self.recording = Some(recording);
+        Ok(outcome)
+    }
+
+    fn take_picture(
+        &mut self,
+        cx: &InteractionContext<'_>,
+        recording: &Recording,
+        frame: i32,
+    ) -> Result<Outcome> {
+        let mut params = recording.params.clone();
+        let path = numbered(&recording.path, frame);
+        params.insert("path".into(), path.display().to_string().into());
+        params.insert("frame".into(), frame.into());
+        self.live.set_frame(frame);
+        self.run(cx, PICTURE, params)
+    }
+
+    /// Takes the next picture of a running sequence: whether there was one.
+    pub(crate) fn record(&mut self, cx: &InteractionContext<'_>) -> Result<bool> {
+        // A picture that fails ends the sequence.
+        let Some(mut recording) = self.recording.take() else {
+            return Ok(false);
+        };
+        let Some(frame) = recording.frames.next() else {
+            return Ok(false);
+        };
+        self.take_picture(cx, &recording, frame)?;
+        self.recording = Some(recording);
+        Ok(true)
+    }
+
     /// Draws what moves again when another frame is shown, and keeps to the followed camera.
     pub(crate) fn show_frame(&mut self, cx: &InteractionContext<'_>) {
         let Ok(document) = cx.document() else {

@@ -430,10 +430,7 @@ fn field(
         && let Some(numbers) = three(value)
     {
         if name.contains("color") {
-            #[allow(clippy::cast_possible_truncation, reason = "a part of a color")]
-            let mut color = numbers.map(|c| c as f32);
-            let changed = ui.color_edit_button_rgb(&mut color).changed();
-            return changed.then(|| json!(color));
+            return color(ui, name, numbers, cx.live);
         }
         let unit = if PLACES.contains(&name) {
             Unit::Length
@@ -444,6 +441,31 @@ fn field(
         return vector(ui, text, numbers, kind, cx.separator, cx.live).map(|v| json!(v));
     }
     None
+}
+
+/// A color of the document, which is sRGB with parts from 0 to 1. Without `live`, the colors a
+/// drag in the picker passes through do not count: each one would be a step to undo.
+fn color(ui: &mut Ui, name: &str, value: [f64; 3], live: bool) -> Option<Value> {
+    let draft = ui.scope_id().with(("draft", name));
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a part of 1 as a byte"
+    )]
+    let now = value.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let mut shown = ui.data(|d| d.get_temp::<[u8; 3]>(draft)).unwrap_or(now);
+    let response = ui.color_edit_button_srgb(&mut shown);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColorWell, true, name));
+    let changed = response.changed();
+    let as_parts = |c: [u8; 3]| json!(c.map(|c| f64::from(c) / 255.0));
+    if !live && ui.input(|i| i.pointer.any_down()) {
+        if changed {
+            ui.data_mut(|d| d.insert_temp(draft, shown));
+        }
+        return None;
+    }
+    let drafted = ui.data_mut(|d| d.remove_temp::<[u8; 3]>(draft)).is_some();
+    (changed || drafted).then(|| as_parts(shown))
 }
 
 /// What the fields of a form share.

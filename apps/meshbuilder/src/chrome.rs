@@ -189,6 +189,10 @@ const SCENE: &[Tools] = tools![
         "meshbuilder.object.create_empty", "empty", message_id: "mb-app-tool-empty";
         "meshbuilder.object.group", "group", message_id: "mb-app-tool-group";
     ]
+    message_id: "mb-app-group-pictures" => [
+        "meshbuilder.render.picture", "!render-image";
+        "meshbuilder.render.sequence", "render-sequence";
+    ]
 ];
 
 #[rustfmt::skip]
@@ -635,7 +639,7 @@ mod tests {
 
     #[test]
     fn every_tool_is_a_command_with_an_icon() {
-        let registry = meshbuilder_commands::registry().unwrap();
+        let registry = crate::commands().unwrap();
         arc_app::shell::check_icons(&icons()).unwrap();
         let own = icons().into_iter().map(|(name, _)| name);
         let starter = arc_ui::icons::STARTER

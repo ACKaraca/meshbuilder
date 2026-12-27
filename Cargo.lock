@@ -1626,6 +1626,7 @@ dependencies = [
  "arc-gpu",
  "arc-mesh",
  "arc-ui",
+ "image",
  "meshbuilder-commands",
  "meshbuilder-io",
  "meshbuilder-model",
@@ -1712,6 +1713,8 @@ dependencies = [
  "meshbuilder-commands",
  "meshbuilder-io",
  "meshbuilder-model",
+ "schemars",
+ "serde",
  "serde_json",
 ]
 

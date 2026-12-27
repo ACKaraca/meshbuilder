@@ -44,12 +44,16 @@ use crate::focus::{self, Focus, WORLD, converted, mesh_of, of_components, of_obj
 use crate::gizmo::{AXES, Gizmo, Handle, Verb};
 use crate::live::{Display, Edited, Live};
 use crate::pick::{Component, Mode, Pointer, Scene, pick};
-use crate::playing::Following;
+use crate::picture::{PICTURE, SEQUENCE};
+use crate::playing::{Following, Recording};
 use crate::region::{Region, pick_region};
 use crate::sculpt::Sculpting;
 use crate::session::{Hold, Session, Snap, Subject};
 use crate::shortcuts;
 use crate::tooling::Last;
+
+/// The commands on a file: the shell asks for it, and they run in its folder.
+pub(crate) const FILES: [&str; 4] = [EXPORT_MESH, IMPORT_MESH, PICTURE, SEQUENCE];
 
 /// A press that stays within this many pixels is a click and moves nothing.
 const DRAG_THRESHOLD: f64 = 4.0;
@@ -280,6 +284,8 @@ pub struct MeshInteraction {
     pub(crate) frame: Option<i32>,
     /// The camera the viewport looks through.
     pub(crate) following: Option<Following>,
+    /// The pictures of a sequence that are still to be taken.
+    pub(crate) recording: Option<Recording>,
 }
 
 impl MeshInteraction {
@@ -328,6 +334,7 @@ impl MeshInteraction {
             files: Vec::new(),
             frame: None,
             following: None,
+            recording: None,
         }
     }
 
@@ -777,8 +784,8 @@ impl MeshInteraction {
             LineAction::ClearInput => return Ok(()),
         };
         if let LineStep::Start { command, preset } = &step {
-            // The shell asks for the file of an import or export.
-            if [EXPORT_MESH, IMPORT_MESH].contains(command) && !preset.contains_key("path") {
+            // The shell asks for the file of an import, export or picture.
+            if FILES.contains(command) && !preset.contains_key("path") {
                 self.line.cancel();
                 cx.ask(Intent {
                     command: (*command).to_owned(),
@@ -1087,6 +1094,7 @@ impl Interaction for MeshInteraction {
             more = true;
         }
         more |= self.take_stroke(cx)?;
+        more |= self.record(cx)?;
         if std::mem::take(&mut self.take) {
             // The last move of the pointer may have come with the release.
             self.show_session(cx);
@@ -1100,7 +1108,10 @@ impl Interaction for MeshInteraction {
 
     fn handles(&self, command: &str) -> bool {
         // Escape first drops the picked components, then the shell clears the selection.
-        let own = !self.picked.is_empty() || self.band.is_some() || self.sculpting.is_some();
+        let own = !self.picked.is_empty()
+            || self.band.is_some()
+            || self.sculpting.is_some()
+            || self.recording.is_some();
         command == SELECT_CLEAR && own
     }
 
@@ -1111,6 +1122,9 @@ impl Interaction for MeshInteraction {
             _ => String::new(),
         };
         if command == SELECT_CLEAR {
+            if self.recording.take().is_some() {
+                return Ok(());
+            }
             if self.sculpting.is_some() {
                 self.stop_brush(cx);
                 return Ok(());

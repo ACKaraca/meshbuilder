@@ -15,7 +15,6 @@ use meshbuilder_commands::object::{CREATE, DELETE, DUPLICATE};
 use meshbuilder_commands::scene::{CREATE_CAMERA, CREATE_EMPTY, GROUP};
 use meshbuilder_commands::shapes::shapes;
 use meshbuilder_commands::tool::{Picked, Tool};
-use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::animation::world_matrix_at;
 use meshbuilder_model::operation::{Drag, Selection, Takes};
 use meshbuilder_model::scene::{self, SceneObject};
@@ -25,9 +24,10 @@ use crate::cutting;
 use crate::error::codes;
 use crate::focus::{Focus, WORLD, mesh_of, of_components, of_objects, users};
 use crate::gizmo::{Handle, Verb};
-use crate::interaction::MeshInteraction;
+use crate::interaction::{FILES, MeshInteraction};
 use crate::live::{Form, Problem, Request};
 use crate::pick::{Mode, Pointer};
+use crate::picture::{PICTURE, SEQUENCE, add_view};
 use crate::session::{Hold, Session, Subject, command_of, verb_of};
 
 /// The parameters that name what a command works on.
@@ -436,6 +436,9 @@ impl MeshInteraction {
         mut params: Map<String, Value>,
     ) -> Result<Outcome> {
         self.last = None;
+        if command == SEQUENCE {
+            return self.start_recording(cx, params);
+        }
         if command == CREATE
             && !params.contains_key("name")
             && let Some(shape) = params.get("shape").and_then(Value::as_str)
@@ -457,7 +460,15 @@ impl MeshInteraction {
             let snapshot = cx.document()?.snapshot();
             scene::objects(&snapshot)?.is_empty()
         };
-        let outcome = if [EXPORT_MESH, IMPORT_MESH].contains(&command) {
+        if command == PICTURE
+            && let Some(params) = invocation.params.as_object_mut()
+        {
+            add_view(params, &cx.document()?.snapshot(), cx.camera());
+            // The picture shows the frame of the window.
+            let frame = self.live.frame();
+            params.entry("frame").or_insert_with(|| frame.into());
+        }
+        let outcome = if FILES.contains(&command) {
             self.run_on_file(cx, invocation)?
         } else {
             cx.invoke(invocation)?
@@ -492,7 +503,7 @@ impl MeshInteraction {
         }
     }
 
-    /// Runs an import or export in the folder of its file. The person who typed the path or chose
+    /// Runs an import, export or picture in the folder of its file. The person who typed the path or chose
     /// it in a dialog means that folder, and the session of the window has none. A relative path
     /// starts at the folder of the document.
     fn run_on_file(

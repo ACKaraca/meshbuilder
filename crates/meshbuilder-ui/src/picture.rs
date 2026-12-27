@@ -2,26 +2,35 @@
 //!
 //! A [`Painter`] uploads the meshes once and then draws any number of frames, so a sequence of an
 //! animation only moves what is there. The shading is the one of the viewport, without edges.
+//!
+//! The command [`PICTURE`] writes one such picture to a file, [`SEQUENCE`] one for each frame.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use arc_base::math::{Point3, Vector3};
 use arc_base::{Color, Error, Limits, ObjectId, Result, Tolerance};
-use arc_command::error::codes::PATH_IO;
+use arc_command::error::codes::{PARAMS_INVALID, PATH_IO};
+use arc_command::{CommandSpec, Context, Permission, Registry, UndoBehavior};
 use arc_doc::Snapshot;
 use arc_geom::view::{Projection, ViewFrame};
 use arc_gpu::scene::{MeshInstance, MeshItem, RenderItem};
 use arc_gpu::{
-    DisplayOverrides, FrameExtras, GeometryId, Gpu, Image, Lighting, OverrideStyle, RenderSettings,
-    Renderer, Scene, SceneLimits, category_flags,
+    DisplayOverrides, FrameExtras, GeometryId, Gpu, GpuSettings, Image, Lighting, OverrideStyle,
+    RenderSettings, Renderer, Scene, SceneLimits, category_flags,
 };
 use arc_mesh::{AttributeKey, Channel, TriMeshBuilder};
 use image::{ExtendedColorType, ImageEncoder};
-use meshbuilder_model::animation::{visible_at, world_matrix_at};
+use meshbuilder_model::animation::{MAX_FRAME, visible_at, world_matrix_at};
 use meshbuilder_model::camera::{camera_of, scene_camera};
-use meshbuilder_model::material::{SceneSettings, Surface, materials};
+use meshbuilder_model::material::{MAX_SIDE, SceneSettings, Surface, materials};
 use meshbuilder_model::scene::{self, SceneObject};
 use meshbuilder_model::transform::Matrix;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 
 use crate::shade::corners;
 
@@ -300,4 +309,304 @@ pub fn png(image: &Image) -> Result<Vec<u8>> {
         )
         .map_err(|_| Error::new(PATH_IO).with_detail("reason", "encoding"))?;
     Ok(out)
+}
+
+/// Draws a picture of the document into a PNG file.
+pub const PICTURE: &str = "meshbuilder.render.picture";
+/// Draws a picture of every frame into numbered files.
+pub const SEQUENCE: &str = "meshbuilder.render.sequence";
+
+/// A message of this crate.
+struct Message {
+    message_id: &'static str,
+}
+
+const LABEL: Message = Message {
+    message_id: "mb-ui-picture",
+};
+const DESCRIPTION: Message = Message {
+    message_id: "mb-ui-picture-description",
+};
+const SEQUENCE_LABEL: Message = Message {
+    message_id: "mb-ui-sequence",
+};
+const SEQUENCE_DESCRIPTION: Message = Message {
+    message_id: "mb-ui-sequence-description",
+};
+
+/// Where a picture is taken from, in scene coordinates: in perspective with `fov`, or parallel
+/// with `height`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct View {
+    /// The place of the eye.
+    pub eye: [f64; 3],
+    /// The point in the middle of the picture.
+    pub target: [f64; 3],
+    /// The direction that is up in the picture.
+    pub up: [f64; 3],
+    /// The angle from the bottom to the top of the picture in radians.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fov: Option<f64>,
+    /// The height in meters of what a parallel view shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+}
+
+impl View {
+    fn frame(&self) -> Result<ViewFrame> {
+        let projection = match (self.fov, self.height) {
+            (Some(vertical_fov), None) => Projection::Perspective { vertical_fov },
+            (None, Some(height)) => Projection::Orthographic { height },
+            _ => return Err(Error::new(PARAMS_INVALID)),
+        };
+        let [eye, target] = [self.eye, self.target].map(Point3::from);
+        let distance = (target - eye).norm();
+        let (near, far) = (distance * 1e-3, distance * 1e3);
+        ViewFrame::new(eye, target, Vector3::from(self.up), projection, near, far)
+    }
+}
+
+/// Gives the parameters of [`PICTURE`] the view `camera` when neither they nor a camera of the
+/// scene say where the picture is taken from: a window draws what it shows.
+pub(crate) fn add_view(params: &mut Map<String, Value>, snapshot: &Snapshot, camera: &ViewFrame) {
+    if params.contains_key("view") || !matches!(scene_camera(snapshot), Ok(None)) {
+        return;
+    }
+    let (fov, height) = match camera.projection() {
+        Projection::Perspective { vertical_fov } => (Some(vertical_fov), None),
+        Projection::Orthographic { height } => (None, Some(height)),
+    };
+    let view = View {
+        eye: camera.eye().coords.into(),
+        target: camera.target().coords.into(),
+        up: camera.up().into(),
+        fov,
+        height,
+    };
+    params.insert("view".into(), json!(view));
+}
+
+/// Parameters of [`PICTURE`].
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PictureParams {
+    /// The PNG file to write, inside the session's write roots; an existing file is replaced.
+    #[schemars(length(min = 1, max = 4095))]
+    pub path: String,
+    /// The frame of the animation; by default the first one of the scene.
+    #[serde(default)]
+    #[schemars(range(min = -MAX_FRAME, max = MAX_FRAME))]
+    pub frame: Option<i32>,
+    /// The width in pixels; by default that of the scene.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = MAX_SIDE))]
+    pub width: Option<u32>,
+    /// The height in pixels; by default that of the scene.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = MAX_SIDE))]
+    pub height: Option<u32>,
+    /// Where the picture is taken from, in place of the camera of the scene. Without both, it
+    /// shows everything from the front right.
+    #[serde(default)]
+    pub view: Option<View>,
+}
+
+/// What [`PICTURE`] returns.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Pictured {
+    /// The name of the file, without its directory.
+    pub file: String,
+    /// The width in pixels.
+    pub width: u32,
+    /// The height in pixels.
+    pub height: u32,
+    /// The frame that was drawn.
+    pub frame: i32,
+}
+
+// shortcut: every picture uploads the meshes again, keep the painter by revision when the frames of
+// large scenes take too long.
+/// The graphics device, opened by the first picture and kept for the next ones.
+type Device = Mutex<Option<Gpu>>;
+
+/// Draws `frames` of the scene and writes each to the file that `path` names for it.
+fn draw(
+    device: &Device,
+    ctx: &mut Context<'_>,
+    settings: SceneSettings,
+    view: Option<&View>,
+    frames: RangeInclusive<i32>,
+    path: impl Fn(i32) -> PathBuf,
+) -> Result<()> {
+    let view = view.map(View::frame).transpose()?;
+    let mut kept = device.lock().unwrap_or_else(PoisonError::into_inner);
+    let gpu = match kept.take() {
+        Some(gpu) => gpu,
+        None => Gpu::new(&GpuSettings::default())?,
+    };
+    let mut painter = Painter::new(&gpu, ctx.snapshot(), settings)?;
+    if let Some(view) = view {
+        painter.set_view(view);
+    }
+    for frame in frames {
+        // A device that failed is not kept: the next picture opens a new one.
+        let bytes = png(&painter.paint(f64::from(frame))?)?;
+        ctx.checkpoint()?;
+        meshbuilder_io::replace(ctx, &path(frame), &bytes)?;
+    }
+    drop(painter);
+    *kept = Some(gpu);
+    Ok(())
+}
+
+fn picture(device: &Device, ctx: &mut Context<'_>, p: PictureParams) -> Result<Pictured> {
+    ctx.checkpoint()?;
+    let (_, mut settings) = SceneSettings::of(ctx.snapshot())?;
+    settings.width = p.width.unwrap_or(settings.width);
+    settings.height = p.height.unwrap_or(settings.height);
+    let (width, height) = (settings.width, settings.height);
+    let frame = p.frame.unwrap_or(settings.start);
+    let path = PathBuf::from(p.path);
+    let view = p.view.as_ref();
+    draw(device, ctx, settings, view, frame..=frame, |_| path.clone())?;
+    Ok(Pictured {
+        file: path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into(),
+        width,
+        height,
+        frame,
+    })
+}
+
+/// Parameters of [`SEQUENCE`].
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SequenceParams {
+    /// The PNG files to write, inside the session's write roots. The last `#` signs of the name
+    /// become the number of the frame; without any, a four-digit number is added.
+    #[schemars(length(min = 1, max = 4095))]
+    pub path: String,
+    /// The first frame; by default that of the scene.
+    #[serde(default)]
+    #[schemars(range(min = -MAX_FRAME, max = MAX_FRAME))]
+    pub start: Option<i32>,
+    /// The last frame; by default that of the scene.
+    #[serde(default)]
+    #[schemars(range(min = -MAX_FRAME, max = MAX_FRAME))]
+    pub end: Option<i32>,
+    /// The width in pixels; by default that of the scene.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = MAX_SIDE))]
+    pub width: Option<u32>,
+    /// The height in pixels; by default that of the scene.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = MAX_SIDE))]
+    pub height: Option<u32>,
+    /// Where the pictures are taken from, in place of the camera of the scene.
+    #[serde(default)]
+    pub view: Option<View>,
+}
+
+/// What [`SEQUENCE`] returns.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Sequenced {
+    /// The first frame that was drawn.
+    pub start: i32,
+    /// The last frame that was drawn.
+    pub end: i32,
+}
+
+/// The frames of a sequence: those asked for, else those of the scene.
+///
+/// # Errors
+/// `cmd.params.invalid` when the first frame is after the last one.
+pub(crate) fn frames_of(
+    settings: &SceneSettings,
+    start: Option<i32>,
+    end: Option<i32>,
+) -> Result<RangeInclusive<i32>> {
+    let (start, end) = (start.unwrap_or(settings.start), end.unwrap_or(settings.end));
+    if start > end {
+        return Err(Error::new(PARAMS_INVALID).with_detail("start", i64::from(start)));
+    }
+    Ok(start..=end)
+}
+
+/// `path` for one frame: the last run of `#` signs in its name is replaced by `frame`, filled
+/// with zeros; a name without any gets a number of four digits at its end.
+#[must_use]
+pub fn numbered(path: &Path, frame: i32) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let Some(end) = name.rfind('#').map(|at| at + 1) else {
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let tail = name.strip_prefix(&*stem).unwrap_or_default();
+        return path.with_file_name(format!("{stem}-{frame:04}{tail}"));
+    };
+    let (head, after) = name.split_at(end);
+    let before = head.trim_end_matches('#');
+    let width = end - before.len();
+    path.with_file_name(format!("{before}{frame:0width$}{after}"))
+}
+
+fn sequence(device: &Device, ctx: &mut Context<'_>, p: &SequenceParams) -> Result<Sequenced> {
+    ctx.checkpoint()?;
+    let (_, mut settings) = SceneSettings::of(ctx.snapshot())?;
+    settings.width = p.width.unwrap_or(settings.width);
+    settings.height = p.height.unwrap_or(settings.height);
+    let frames = frames_of(&settings, p.start, p.end)?;
+    let (start, end) = (*frames.start(), *frames.end());
+    let path = Path::new(&p.path);
+    draw(device, ctx, settings, p.view.as_ref(), frames, |frame| {
+        numbered(path, frame)
+    })?;
+    Ok(Sequenced { start, end })
+}
+
+/// Registers [`PICTURE`] and [`SEQUENCE`], which have the permission classes `read` and
+/// `file_write` and are not undoable.
+///
+/// # Errors
+/// `cmd.duplicate` when the identifier is already registered.
+pub fn register(registry: &mut Registry) -> Result<()> {
+    let device = Arc::new(Device::default());
+    let shared = Arc::clone(&device);
+    let run = move |ctx: &mut Context<'_>, p: SequenceParams| sequence(&shared, ctx, &p);
+    registry.register(
+        CommandSpec::new(
+            SEQUENCE,
+            SEQUENCE_LABEL.message_id,
+            SEQUENCE_DESCRIPTION.message_id,
+            run,
+        )
+        .with_positional(["path"])
+        .with_example(json!({"path": "frame-####.png", "start": 1, "end": 24}))
+        .with_undo(UndoBehavior::NotUndoable)
+        .with_permissions([Permission::Read, Permission::FileWrite]),
+    )?;
+    let run = move |ctx: &mut Context<'_>, p: PictureParams| picture(&device, ctx, p);
+    registry.register(
+        CommandSpec::new(PICTURE, LABEL.message_id, DESCRIPTION.message_id, run)
+            .with_positional(["path"])
+            .with_example(json!({"path": "picture.png", "frame": 1}))
+            .with_undo(UndoBehavior::NotUndoable)
+            .with_permissions([Permission::Read, Permission::FileWrite]),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_are_numbered_at_the_signs() {
+        let name = |name: &str, frame| numbered(Path::new(name), frame);
+        assert_eq!(name("a-####.png", 7), Path::new("a-0007.png"));
+        assert_eq!(name("b/a#b##.png", 123), Path::new("b/a#b123.png"));
+        assert_eq!(name("####", -5), Path::new("-005"));
+        assert_eq!(name("c#/a.b.png", 1), Path::new("c#/a.b-0001.png"));
+    }
 }

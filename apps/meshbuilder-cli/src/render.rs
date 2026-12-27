@@ -22,7 +22,7 @@ use arc_doc::{DocumentConfig, LoadOptions};
 use arc_gpu::{Gpu, GpuSettings};
 use meshbuilder_model::animation::MAX_FRAME;
 use meshbuilder_model::material::{MAX_SIDE, SceneSettings};
-use meshbuilder_ui::picture::{Painter, png};
+use meshbuilder_ui::picture::{Painter, numbered, png};
 use serde_json::json;
 
 /// What to draw.
@@ -106,17 +106,6 @@ fn parse(kind: Kind, args: Vec<OsString>) -> Result<Options> {
     Ok(o)
 }
 
-/// `name` with its last run of `#` signs replaced by `frame`, filled with zeros.
-fn numbered(name: &str, frame: i32) -> Option<String> {
-    let end = name.rfind('#')? + 1;
-    let start = name.get(..end)?.trim_end_matches('#').len();
-    let (before, after) = (name.get(..start)?, name.get(end..)?);
-    Some(format!(
-        "{before}{frame:0width$}{after}",
-        width = end - start
-    ))
-}
-
 /// Runs the subcommand `kind`.
 ///
 /// # Errors
@@ -177,7 +166,7 @@ pub fn run<W: Write>(
         let bytes = png(&painter.paint(f64::from(frame))?)?;
         let path = match kind {
             Kind::Picture => output.clone(),
-            Kind::Sequence => folder.join(numbered(name, frame).ok_or_else(|| usage("output"))?),
+            Kind::Sequence => numbered(&output, frame),
         };
         roots.create_write(&path)?.write_all(&bytes).map_err(io)?;
     }
@@ -190,18 +179,4 @@ pub fn run<W: Write>(
     writeln!(stdout, "{line}")
         .and_then(|()| stdout.flush())
         .map_err(io)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frames_are_numbered_at_the_signs() {
-        let name = |name, frame| numbered(name, frame);
-        assert_eq!(name("a-####.png", 7).as_deref(), Some("a-0007.png"));
-        assert_eq!(name("a#b##.png", 123).as_deref(), Some("a#b123.png"));
-        assert_eq!(name("####", -5).as_deref(), Some("-005"));
-        assert_eq!(name("a.png", 1), None);
-    }
 }

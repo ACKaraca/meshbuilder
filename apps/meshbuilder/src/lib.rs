@@ -10,7 +10,7 @@ use arc_app::product::{
 };
 use arc_app::shell::{self, CommandLinePanel, InitialView, ShellConfig, ViewportPanel};
 use arc_base::{Error, Result};
-use arc_command::Clock;
+use arc_command::{Clock, Registry};
 use arc_doc::package::LockOwner;
 use arc_gpu::extract::Extractor as Extract;
 use arc_ui::{Axis, Binding, Dock, DockLayout, Menu, MenuItem};
@@ -19,7 +19,9 @@ use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::scene::OBJECT;
 use meshbuilder_ui::interaction::{MeshInteraction, Names};
 use meshbuilder_ui::live::Live;
+use meshbuilder_ui::materials::MaterialsPanel;
 use meshbuilder_ui::panels::{OutlinerPanel, PropertiesPanel};
+use meshbuilder_ui::picture::{self, PICTURE, SEQUENCE};
 use meshbuilder_ui::timeline::TimelinePanel;
 
 pub mod chrome;
@@ -30,6 +32,8 @@ pub use meshbuilder_ui::shade;
 pub const VIEWPORT: &str = "meshbuilder.viewport";
 /// The property grid.
 pub const PROPERTIES: &str = "meshbuilder.properties";
+/// The materials of the document.
+pub const MATERIALS: &str = "meshbuilder.materials";
 /// The list of the scene.
 pub const OUTLINER: &str = "meshbuilder.outliner";
 /// The command line.
@@ -53,6 +57,9 @@ const PANEL_VIEWPORT: Message = Message {
 };
 const PANEL_PROPERTIES: Message = Message {
     message_id: "mb-app-panel-properties",
+};
+const PANEL_MATERIALS: Message = Message {
+    message_id: "mb-app-panel-materials",
 };
 const PANEL_OUTLINER: Message = Message {
     message_id: "mb-app-panel-outliner",
@@ -82,6 +89,29 @@ const EXPORT_FILTER_STL: Message = Message {
     message_id: "mb-app-export-filter-stl",
 };
 
+const EXPORT_FILTER_PLY: Message = Message {
+    message_id: "mb-app-export-filter-ply",
+};
+const EXPORT_FILTER_GLB: Message = Message {
+    message_id: "mb-app-export-filter-glb",
+};
+const PICTURE_TITLE: Message = Message {
+    message_id: "mb-app-picture-title",
+};
+const SEQUENCE_TITLE: Message = Message {
+    message_id: "mb-app-sequence-title",
+};
+const PICTURE_FILTER: Message = Message {
+    message_id: "mb-app-picture-filter",
+};
+
+/// The commands of the window: those of the document and the picture.
+fn commands() -> Result<Registry> {
+    let mut registry = meshbuilder_commands::registry()?;
+    picture::register(&mut registry)?;
+    Ok(registry)
+}
+
 fn entry(
     id: &str,
     label: &Message,
@@ -103,7 +133,7 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
     let live = Live::default();
     let mut builder = ProductBuilder::new("meshbuilder", env!("CARGO_PKG_VERSION"))
         .with_types(meshbuilder_commands::types()?)
-        .with_commands(meshbuilder_commands::registry()?);
+        .with_commands(commands()?);
     app::register(builder.commands_mut())?;
     shell::prefs::register_settings(&mut builder)?;
     builder.package_extension("meshb");
@@ -119,6 +149,10 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
     let shown = live.clone();
     builder.panel(entry(PROPERTIES, &PANEL_PROPERTIES, move || {
         shell::panel(PropertiesPanel::new(shown.clone()))
+    }))?;
+    let shown = live.clone();
+    builder.panel(entry(MATERIALS, &PANEL_MATERIALS, move || {
+        shell::panel(MaterialsPanel::new(shown.clone()))
     }))?;
     builder.panel(entry(OUTLINER, &PANEL_OUTLINER, || {
         shell::panel(OutlinerPanel::default())
@@ -144,7 +178,7 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
         }),
     })?;
     builder.extraction_dependents(extract::dependents);
-    let commands = meshbuilder_commands::registry()?;
+    let commands = self::commands()?;
     // The identifier itself is a readable name when a catalog does not load.
     let names: Names = |language, id| {
         localizer(&[language.to_owned()]).map_or_else(|_| id.to_owned(), |l| l.format(id, &[]).text)
@@ -165,10 +199,23 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
             filters: vec![
                 filter(&EXPORT_FILTER_OBJ, "obj"),
                 filter(&EXPORT_FILTER_STL, "stl"),
+                filter(&EXPORT_FILTER_PLY, "ply"),
+                filter(&EXPORT_FILTER_GLB, "glb"),
             ],
             default_name: Some("{document}.obj".into()),
         },
     );
+    for (command, title) in [(PICTURE, &PICTURE_TITLE), (SEQUENCE, &SEQUENCE_TITLE)] {
+        builder.path_dialog(
+            command,
+            PathDialog {
+                mode: PathMode::Save,
+                title: title.message_id.into(),
+                filters: vec![filter(&PICTURE_FILTER, "png")],
+                default_name: Some("{document}.png".into()),
+            },
+        );
+    }
     let extensions = ["obj", "stl", "ply", "glb", "gltf"];
     builder.path_dialog(
         IMPORT_MESH,
@@ -204,7 +251,11 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
         first: Box::new(first),
         second: Box::new(second),
     };
-    let right = split(Axis::Vertical, 0.3, tabs(OUTLINER), tabs(PROPERTIES));
+    let settings = Dock::Tabs {
+        tabs: vec![PROPERTIES.to_owned(), MATERIALS.to_owned()],
+        active: 0,
+    };
+    let right = split(Axis::Vertical, 0.3, tabs(OUTLINER), settings);
     let top = split(Axis::Horizontal, 0.75, tabs(VIEWPORT), right);
     let below = split(Axis::Horizontal, 0.4, tabs(COMMAND_LINE), tabs(TIMELINE));
     let root = split(Axis::Vertical, 0.86, top, below);
@@ -224,9 +275,11 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
             MenuItem::Separator,
             item(IMPORT_MESH),
             item(EXPORT_MESH),
+            item(PICTURE),
+            item(SEQUENCE),
         ],
     });
-    let mut registry = meshbuilder_commands::registry()?;
+    let mut registry = commands()?;
     app::register(&mut registry)?;
     Ok(ShellConfig {
         layout: DockLayout::new(root, Vec::new())?,
