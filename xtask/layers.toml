@@ -27,6 +27,7 @@ third_party = [
   "arc-io-common",
   "arc-io-mesh",
   "arc-mesh",
+  "arc-solve",
   "arc-ui",
   "image",
   "rfd",

@@ -17,15 +17,55 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "mb-ui-no-components",
     };
-    /// The loop command was started with none or several picked edges.
-    pub const NOT_ONE_EDGE: ErrorCode = ErrorCode {
-        code: "mb.ui.not_one_edge",
+    /// An edge command was started without a picked edge.
+    pub const NO_EDGES: ErrorCode = ErrorCode {
+        code: "mb.ui.no_edges",
         category: Category::InvalidInput,
-        message_id: "mb-ui-not-one-edge",
+        message_id: "mb-ui-no-edges",
+    };
+    /// A tool was started without one selected object that has a mesh.
+    pub const NO_OBJECT: ErrorCode = ErrorCode {
+        code: "mb.ui.no_object",
+        category: Category::InvalidInput,
+        message_id: "mb-ui-no-object",
+    };
+
+    /// A key was asked for without a selected object.
+    pub const NOTHING_SELECTED: ErrorCode = ErrorCode {
+        code: "mb.ui.nothing_selected",
+        category: Category::InvalidInput,
+        message_id: "mb-ui-select-first",
+    };
+    /// An object was to follow a path without both of them selected.
+    pub const NO_PATH_PAIR: ErrorCode = ErrorCode {
+        code: "mb.ui.no_path_pair",
+        category: Category::InvalidInput,
+        message_id: "mb-ui-no-path-pair",
+    };
+    /// A click of the knife hit no surface of the edited object.
+    pub const CUT_OFF_SURFACE: ErrorCode = ErrorCode {
+        code: "mb.ui.cut_off_surface",
+        category: Category::InvalidInput,
+        message_id: "mb-ui-cut-off-surface",
+    };
+    /// The line of the knife between two clicks leaves the surface.
+    pub const CUT_LEAVES_SURFACE: ErrorCode = ErrorCode {
+        code: "mb.ui.cut_leaves_surface",
+        category: Category::InvalidInput,
+        message_id: "mb-ui-cut-leaves-surface",
     };
 
     /// Every code of this crate.
-    pub const ALL: &[ErrorCode] = &[NO_FACES, NO_COMPONENTS, NOT_ONE_EDGE];
+    pub const ALL: &[ErrorCode] = &[
+        NO_FACES,
+        NO_COMPONENTS,
+        NO_EDGES,
+        NO_OBJECT,
+        NOTHING_SELECTED,
+        NO_PATH_PAIR,
+        CUT_OFF_SURFACE,
+        CUT_LEAVES_SURFACE,
+    ];
 }
 
 #[cfg(test)]

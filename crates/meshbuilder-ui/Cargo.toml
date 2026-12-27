@@ -14,11 +14,15 @@ arc-base = { workspace = true }
 arc-command = { workspace = true }
 arc-doc = { workspace = true }
 arc-geom = { workspace = true }
+arc-gpu = { workspace = true }
 arc-mesh = { workspace = true }
 arc-ui = { workspace = true }
 meshbuilder-commands = { path = "../meshbuilder-commands" }
 meshbuilder-io = { path = "../meshbuilder-io" }
 meshbuilder-model = { path = "../meshbuilder-model" }
+image = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 [lints]

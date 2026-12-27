@@ -15,17 +15,17 @@ use arc_ui::ViewProjection;
 use meshbuilder_commands::object::CREATE;
 use meshbuilder_model::mesh::newell;
 use meshbuilder_model::scene;
-use meshbuilder_ui::pick::{Component, Mode, Pointer, pick};
+use meshbuilder_ui::pick::{Component, Mode, Pointer, Scene, pick};
 use meshbuilder_ui::region::{Region, pick_region};
 use serde_json::{Value, json};
 
-struct Scene {
+struct Drawing {
     document: Document,
     commands: Registry,
     seed: u64,
 }
 
-impl Scene {
+impl Drawing {
     fn new() -> Self {
         let config = DocumentConfig {
             workers: 0,
@@ -75,6 +75,7 @@ fn beside(view: &ViewProjection, p: &Point3, right: f64) -> Pointer {
         camera: *view.frame(),
         at: view.pixel_to_model([x + right, y]).unwrap(),
         pixels_per_unit: view.pixels_per_unit().unwrap(),
+        through: false,
     }
 }
 
@@ -89,17 +90,17 @@ fn faces_eye(view: &ViewProjection, p: &Point3, normal: &Vector3) -> bool {
 
 #[test]
 fn every_visible_component_is_picked_and_a_hidden_one_is_not() {
-    let mut scene = Scene::new();
+    let mut scene = Drawing::new();
     let object = scene.create(json!({"shape": "box"}));
     let snapshot = scene.document.snapshot();
+    let shown = Scene::read(&snapshot, Mode::Face, 1).unwrap();
     let mesh = scene::mesh_of(&snapshot, object, &Limits::DEFAULT)
         .unwrap()
         .unwrap();
     let matrix = scene::world_matrix(&snapshot, object).unwrap();
     for view in views() {
-        let at = |p: &Point3, mode, right| {
-            pick(&snapshot, &beside(&view, p, right), mode, None).unwrap()
-        };
+        let at =
+            |p: &Point3, mode, right| pick(&shown, &beside(&view, p, right), mode, None).unwrap();
         let mut visible = BTreeSet::new();
         for (id, corners) in mesh.faces() {
             let ring: Vec<Point3> = mesh
@@ -144,11 +145,12 @@ fn every_visible_component_is_picked_and_a_hidden_one_is_not() {
 
 #[test]
 fn another_object_hides_components_and_a_click_can_be_kept_to_one_object() {
-    let mut scene = Scene::new();
+    let mut scene = Drawing::new();
     let back = scene.create(json!({"shape": "box"}));
     // On the way from the eye to the box at the origin.
     let front = scene.create(json!({"shape": "box", "position": [1.5, -2.5, 2]}));
     let snapshot = scene.document.snapshot();
+    let shown = Scene::read(&snapshot, Mode::Face, 1).unwrap();
     let corner = {
         let mesh = scene::mesh_of(&snapshot, back, &Limits::DEFAULT);
         let mesh = mesh.unwrap().unwrap();
@@ -160,25 +162,26 @@ fn another_object_hides_components_and_a_click_can_be_kept_to_one_object() {
     };
     for view in views() {
         let pointer = beside(&view, &corner, 0.0);
-        let face = |only| pick(&snapshot, &pointer, Mode::Face, only).unwrap();
+        let face = |only| pick(&shown, &pointer, Mode::Face, only).unwrap();
         assert_eq!(face(None).unwrap().0, front);
         assert_eq!(face(Some(back)), None);
-        let vertex = pick(&snapshot, &pointer, Mode::Vertex, Some(back)).unwrap();
+        let vertex = pick(&shown, &pointer, Mode::Vertex, Some(back)).unwrap();
         assert_eq!(vertex, None);
     }
 }
 
 #[test]
 fn a_region_takes_what_lies_inside_and_to_the_left_what_it_touches() {
-    let mut scene = Scene::new();
+    let mut scene = Drawing::new();
     let object = scene.create(json!({"shape": "box"}));
     let other = scene.create(json!({"shape": "plane", "position": [0, 0, 40]}));
     let snapshot = scene.document.snapshot();
+    let shown = Scene::read(&snapshot, Mode::Face, 1).unwrap();
     for view in views() {
         let pointer = beside(&view, &Point3::origin(), 0.0);
         let picked = |start, end, mode, first, only| {
             let region = Region::new(start, end);
-            let hit = pick_region(&snapshot, &pointer, &region, mode, first, only).unwrap();
+            let hit = pick_region(&shown, &pointer, &region, mode, first, only);
             hit.map(|(object, components)| (object, components.len()))
         };
         // The whole box, and only the parts of it that look at the viewer.

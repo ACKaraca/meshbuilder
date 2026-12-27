@@ -8,7 +8,7 @@ Renders through RenderBuilder over the Arc Scene contract.
 
 ## Status and where to start
 
-The first version of the scene, the polygon mesh and its commands exists, with a headless CLI and a
+The scene, the polygon mesh with its tools and modifiers, sculpting and animation exist, with a CLI and a
 windowed application over it, on one pinned `arc-core`; [what exists](docs/architecture/overview.md#implemented-so-far)
 lists it. Everything else is a specification. Read in this order: [docs/README.md](docs/README.md),
 [vision](docs/product/vision.md), [capability index](docs/product/capabilities/README.md),
@@ -21,9 +21,9 @@ Present:
 
 ```
 crates/meshbuilder-model/     scene objects, polygon mesh, component identity, primitives, face operations (headless)
-crates/meshbuilder-io/        OBJ, STL, PLY and glTF import, OBJ and STL export, both with a loss report (headless)
+crates/meshbuilder-io/        OBJ, STL, PLY and glTF import, OBJ, STL, PLY and GLB export, both with a loss report (headless)
 crates/meshbuilder-commands/  the commands and the type set (headless)
-crates/meshbuilder-ui/        component modes, picking, move handles, the command line of the window; editors follow (egui)
+crates/meshbuilder-ui/        tools and handles in the viewport, panels, timeline, sculpting, pictures (egui)
 apps/meshbuilder/             desktop application (wiring over the arc-app shell, extraction for the viewport)
 apps/meshbuilder-cli/         headless CLI: the shared subcommands and the automation protocol server
 locales/en-US/, locales/tr-TR/  message catalogs, one per crate that has messages

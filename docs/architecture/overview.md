@@ -56,44 +56,63 @@ graph TD
   about X, Y and Z in this order, three scale factors and a parent, which is its owner in the
   document. It refers to a mesh (`meshbuilder.mesh`), which several objects can share. Deleting the
   last object of a mesh deletes the mesh.
-- **Mesh.** A mesh is a box, plane, cylinder or sphere with its parameters, or an edited polygon
-  mesh. Vertices and faces carry 64-bit identifiers. Those of a primitive derive from the mesh and
-  the place of the component, so another size keeps them; the first edit of a primitive drops the
-  parameters and keeps the identifiers. An operation derives the identifiers of new components from
-  the operation and the components they come from, and leaves those it does not touch alone.
-- **Commands.** `meshbuilder.primitive.create`; `meshbuilder.object.instance`, `duplicate`,
-  `move`, `transform`, `parent`, `set_field` and `delete`; `meshbuilder.mesh.extrude_faces`,
-  `inset_faces`, `subdivide`, `insert_loop`, `merge`, `move`, `delete` and the query `faces`;
-  `meshbuilder.file.import_mesh` and `export_mesh`. A number without a unit is in meters or radians.
-- **Export.** OBJ and STL hold triangles; faces with more corners are triangulated, and the loss
-  report counts them.
+- **Mesh.** A mesh is one of 22 parametric shapes, from a box to a gear, a lathed profile or a
+  profile along a path, or an edited polygon mesh. Vertices and faces carry 64-bit identifiers.
+  Those of a shape derive from the mesh and the place of the component, so another size keeps them;
+  the first edit drops the parameters and keeps the identifiers. An operation derives the
+  identifiers of new components from the operation and the components they come from, and leaves
+  those it does not touch alone. An edited mesh also keeps UV coordinates and materials of its faces
+  and sharp, seam and crease marks of its edges.
+- **Tools.** Every tool on a mesh is one operation of `meshbuilder-model`. The same settings give the
+  command, the preview in the viewport and the panel that changes the last step afterwards. The
+  groups are adding (extrude, inset, bevel, bridge, fill, loop cut), cutting (knife, plane, connect),
+  merging and removing, shaping (slide, relax, flatten, mirror, symmetrize), face order and normals,
+  shading, UV projection, unfolding and packing, and selection.
+- **Sculpting.** Nine brushes move the vertices under a circle on the surface, with a falloff,
+  mirrored strokes and one step of the history for each stroke.
+- **Modifiers.** An object holds an ordered list of 19 kinds, among them subdivision, mirror, array,
+  solidify, boolean, bend and decimate. Each can be switched off, moved, copied to other objects or
+  applied. The result is derived and never stored; a modifier that cannot work says why and passes
+  its input on.
+- **Objects together.** Boolean, join, separation into parts, groups and empties; hide, isolate and
+  show all.
+- **Materials.** A material of the document has a color, emission, opacity, roughness and metalness.
+  It is assigned to an object or to the picked faces. The viewport does not show roughness and
+  metalness.
+- **Animation.** Keys of translation, rotation and scale with smooth, linear or constant ways
+  between them, a timeline that plays and where keys are dragged, orbits and paths. A camera is an
+  object and can be keyed and looked through.
+- **Pictures.** `meshbuilder.render.picture` and `render.sequence` save what the scene camera sees as
+  PNG, lit by a sun with shadows and the sky, through the renderer of the viewport.
+- **Commands.** `meshbuilder-cli commands` lists all of them with their parameters. A number without a
+  unit is in meters or radians.
+- **Export.** OBJ keeps the polygons, UV coordinates and materials, GLB also the hierarchy, cameras
+  and the animation. STL and PLY hold triangles. The loss report counts what was left out.
 - **Import.** OBJ, STL, PLY and glTF files become one object for each mesh of the file, placed as in
   the file. Corners at the same place are welded, and two triangles in one plane that form a convex
   four-sided face are joined, unless `join_triangles` is off. `unit` is the length of one unit of the
-  file in meters and `up` its vertical axis, which is Y for glTF and Z otherwise. Materials, normals
-  and texture coordinates are not read; the loss report counts what was left out.
-- **Applications.** `meshbuilder-cli` runs the shared subcommands of the suite. `meshbuilder` shows
-  the scene shaded with its edges, the scene list, the property grid and the command line.
+  file in meters and `up` its vertical axis, which is Y for glTF and Z otherwise. The loss report
+  counts what was left out, such as textures.
+- **Applications.** `meshbuilder-cli` runs the shared subcommands of the suite and takes pictures.
+  `meshbuilder` has the tools on tabs above the viewport, the scene list, the property and material
+  panels, the timeline and the command line, and five ways to display the scene.
 - **Picking.** The options strip and the keys `1` to `4` choose what a click in the viewport picks:
   objects, vertices, edges or faces. A click replaces what is picked, Shift adds to it, and Ctrl
-  (Command on macOS) toggles. Only components that no face hides are picked, and all of them belong
-  to one object. They are kept by identifier, an edge by those of its two vertices, so what an edit
-  leaves in place stays picked. A mesh command that names neither an object nor components acts on the
-  picked ones, and refuses to run in a component mode without them; Delete then deletes
-  components, not the object. A rectangle dragged to the right picks the components inside it, one
-  dragged to the left also those it touches. Escape drops the picked components first and the
-  selected object second.
-- **Moving.** Handles stand in the middle of the picked components or, in object mode, of the
-  selected objects: an arrow along each axis of the scene and a dot that moves in the plane of the
-  view. A drag shows the edges at the moving vertices and the distance; its release runs one
-  `meshbuilder.mesh.move` or `meshbuilder.object.move`, and Escape drops it. The command typed
-  without components moves the picked ones.
+  (Command on macOS) toggles; a double click goes on to the edge loop or the connected part. Only
+  components that no face hides are picked, unless the display shows what lies behind, and all of
+  them belong to one object. They are kept by identifier, so what an edit leaves in place stays
+  picked. A rectangle dragged to the right picks the components inside it, one dragged to the left
+  also those it touches. Escape drops the picked components first and the selected object second.
+- **Moving.** Handles move, rotate or scale the picked components or the selected objects along the
+  axes of the scene or of the object, with snapping to steps or vertices and, for components, a soft
+  falloff. The same tools follow the pointer after a key; `x`, `y` and `z` hold them to an axis, and
+  a typed value ends them.
 - **Files in the window.** An import or export may use the folder of the file that was typed or
   chosen in the dialog, and no other. A relative path starts at the folder of the document.
 
 Edited geometry is one value of the mesh object. The chunked assets of
-[ADR-0006](../adr/0006-dense-geometry-as-chunked-assets.md), modifiers, snapping of a
-drag and handles that rotate or scale are not implemented.
+[ADR-0006](../adr/0006-dense-geometry-as-chunked-assets.md), node graphs, textures, lights placed in
+the scene, rigging and simulation are not implemented.
 
 ## Use of `arc-core`
 

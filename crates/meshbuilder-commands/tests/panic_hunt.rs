@@ -14,6 +14,7 @@ use meshbuilder_model::scene;
 use serde_json::{Map, Value, json};
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one table of values")]
 fn every_command_survives_adversarial_parameters() {
     let mut env = Env::new();
     let made = env.run(CREATE, json!({"shape": "box"}));
@@ -102,8 +103,15 @@ fn every_command_survives_adversarial_parameters() {
             }
         }
         for params in sets {
-            if let Err(error) = env.invoke(&command, params) {
-                assert_ne!(error.category(), Category::Internal, "{command}: {error:?}");
+            match env.invoke(&command, params) {
+                Err(error) => {
+                    assert_ne!(error.category(), Category::Internal, "{command}: {error:?}");
+                }
+                // Commands that copy would double a mesh call after call: take those back.
+                Ok(out) if out["faces"].as_u64() > Some(1000) => {
+                    assert!(env.document.undo().wait().unwrap().value);
+                }
+                Ok(_) => {}
             }
             calls += 1;
         }
@@ -114,6 +122,6 @@ fn every_command_survives_adversarial_parameters() {
     // The hierarchy walks end for every object, and a mesh that was stored can be read.
     for id in scene::objects(&snapshot).unwrap().into_keys() {
         scene::ancestors(&snapshot, id).unwrap();
-        scene::mesh_of(&snapshot, id, &arc_base::Limits::DEFAULT).unwrap();
+        scene::evaluated(&snapshot, id, &arc_base::Limits::DEFAULT).unwrap();
     }
 }

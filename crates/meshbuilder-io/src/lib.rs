@@ -1,9 +1,8 @@
-//! The format mapping of MeshBuilder: scene objects to OBJ and STL files, and
-//! OBJ, STL, PLY and glTF files to scene objects ([`import`]).
+//! The format mapping of MeshBuilder: scene objects to OBJ, STL, PLY and GLB files
+//! ([`export`]), and OBJ, STL, PLY and glTF files to scene objects ([`import`]).
 //!
-//! [`export_mesh`] places the mesh of every wanted object in document coordinates, turns its
-//! faces into triangles and hands them to the writers of `arc-io-mesh`. What the format cannot
-//! hold is counted in the loss report. The command [`EXPORT_MESH`] writes the file.
+//! [`export_mesh`] writes the mesh every wanted object draws. What the format cannot hold is
+//! counted in the loss report. The command [`EXPORT_MESH`] writes the file.
 
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
@@ -11,17 +10,19 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-use arc_base::{Error, Limits, ObjectId, Result};
+use arc_base::{Error, ObjectId, Result};
 use arc_command::{CommandSpec, Context, IdParam, Permission, Registry, UndoBehavior};
-use arc_doc::Snapshot;
 use arc_io_common::loss::{Argument, LossItem, Outcome, Reason, Severity};
-use arc_io_mesh::{Encoding, LossReport, MeshPart, MeshScene, Preserved, WriteOptions, obj, stl};
-use meshbuilder_model::scene::{self, MeshData, SceneObject};
+use arc_io_mesh::LossReport;
+use meshbuilder_model::scene;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod color;
+pub mod export;
 pub mod import;
 
+pub use export::{Export, Format, export_mesh};
 pub use import::IMPORT_MESH;
 
 /// The identifier of the export command.
@@ -90,44 +91,26 @@ const PARAMETERS_DROPPED: Reason = Reason {
     severity: Severity::Info,
     message_id: "mb-io-parameters-dropped",
 };
+const MODIFIER_SKIPPED: Reason = Reason {
+    code: "mb.io.modifier_skipped",
+    outcome: Outcome::Dropped,
+    severity: Severity::Warning,
+    message_id: "mb-io-modifier-skipped",
+};
 
-/// The format of a mesh file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Format {
-    /// OBJ, one object per scene object.
-    Obj,
-    /// Binary STL.
-    Stl,
-}
+const ATTRIBUTES_LOST: Reason = Reason {
+    code: "mb.io.attributes_not_written",
+    outcome: Outcome::Dropped,
+    severity: Severity::Info,
+    message_id: "mb-io-attributes-not-written",
+};
 
-impl Format {
-    /// The format of the file extension of `path`.
-    #[must_use]
-    pub fn of_path(path: &Path) -> Option<Self> {
-        let extension = path.extension()?.to_str()?;
-        if extension.eq_ignore_ascii_case("obj") {
-            Some(Self::Obj)
-        } else if extension.eq_ignore_ascii_case("stl") {
-            Some(Self::Stl)
-        } else {
-            None
-        }
-    }
-}
-
-/// A written mesh file.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Export {
-    /// The bytes of the file.
-    pub bytes: Vec<u8>,
-    /// The objects written.
-    pub objects: usize,
-    /// The triangles written.
-    pub triangles: usize,
-    /// What the format could not hold.
-    pub report: LossReport,
-}
+const ANIMATION_LOST: Reason = Reason {
+    code: "mb.io.animation_not_written",
+    outcome: Outcome::Dropped,
+    severity: Severity::Info,
+    message_id: "mb-io-animation-not-written",
+};
 
 /// Adds an item for `count` occurrences to `report`.
 fn add_loss(report: &mut LossReport, reason: Reason, object: ObjectId, name: &str, count: usize) {
@@ -162,79 +145,6 @@ fn add_loss(report: &mut LossReport, reason: Reason, object: ObjectId, name: &st
     });
 }
 
-/// Writes the scene objects `only`, or every one, as a file of `format`. Coordinates are meters
-/// in document coordinates.
-///
-/// # Errors
-/// `mb.io.nothing_to_export` when no wanted object has a mesh, the errors of the model for an
-/// object that cannot be placed and those of the writers.
-pub fn export_mesh(
-    snapshot: &Snapshot,
-    only: Option<&[ObjectId]>,
-    format: Format,
-    limits: &Limits,
-) -> Result<Export> {
-    let ids = match only {
-        Some(ids) => ids.to_vec(),
-        None => scene::objects(snapshot)?.into_keys().collect(),
-    };
-    let mut meshes = MeshScene::default();
-    let mut losses = Vec::new();
-    let mut triangles = 0_usize;
-    for id in ids {
-        let object = SceneObject::of(snapshot, id)?;
-        let Some(mesh_id) = object.mesh else {
-            continue;
-        };
-        let data = MeshData::of(snapshot, mesh_id, limits)?;
-        let is_primitive = matches!(data, MeshData::Primitive(_));
-        let mesh = data.mesh(mesh_id, limits)?;
-        let placed = mesh.to_triangles(&scene::world_matrix(snapshot, id)?, limits)?;
-        triangles = triangles.saturating_add(placed.triangle_count());
-        let polygons = mesh.faces().iter().filter(|(_, c)| c.len() > 3).count();
-        let has_parent = !scene::ancestors(snapshot, id)?.is_empty();
-        losses.push((TRIANGULATED, id, object.name.clone(), polygons));
-        losses.push((
-            HIERARCHY_FLATTENED,
-            id,
-            object.name.clone(),
-            usize::from(has_parent),
-        ));
-        losses.push((
-            PARAMETERS_DROPPED,
-            id,
-            object.name.clone(),
-            usize::from(is_primitive),
-        ));
-        meshes.meshes.push(MeshPart {
-            name: object.name,
-            mesh: placed,
-            material: None,
-            preserved: Preserved::default(),
-        });
-    }
-    if triangles == 0 {
-        return Err(Error::new(codes::NOTHING_TO_EXPORT));
-    }
-    let written = match format {
-        Format::Obj => obj::write(&meshes, &mut WriteOptions::default())?,
-        Format::Stl => stl::write(
-            &meshes,
-            &mut WriteOptions::with_encoding(Encoding::BinaryLittleEndian),
-        )?,
-    };
-    let mut report = written.report;
-    for (reason, id, name, count) in losses {
-        add_loss(&mut report, reason, id, &name, count);
-    }
-    Ok(Export {
-        bytes: written.bytes,
-        objects: meshes.meshes.len(),
-        triangles,
-        report,
-    })
-}
-
 /// Parameters of [`EXPORT_MESH`].
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -267,8 +177,12 @@ pub struct Exported {
 }
 
 /// Writes `bytes` to a new file beside `path` and puts it in the place of `path`, so a failed
-/// write leaves the old file as it was.
-fn replace(ctx: &mut Context<'_>, path: &Path, bytes: &[u8]) -> Result<()> {
+/// write leaves the old file as it was. The session needs the class `file_write` and `path` must lie
+/// in its write roots.
+///
+/// # Errors
+/// `cmd.permission_denied` and `cmd.path.*`.
+pub fn replace(ctx: &mut Context<'_>, path: &Path, bytes: &[u8]) -> Result<()> {
     let io = |e| Error::new(arc_command::error::codes::PATH_IO).with_source(e);
     let temporary = path.with_file_name(format!(".meshbuilder-{:016x}.tmp", ctx.random_u64()));
     let mut file = ctx.create_new(&temporary)?;
@@ -294,7 +208,16 @@ fn export(ctx: &mut Context<'_>, p: ExportParams) -> Result<Exported> {
         .ok_or_else(|| Error::new(codes::FORMAT_UNKNOWN))?;
     let ids: Vec<ObjectId> = p.objects.iter().map(|id| id.0).collect();
     let only = (!ids.is_empty()).then_some(ids.as_slice());
-    let mut export = export_mesh(ctx.snapshot(), only, format, ctx.limits())?;
+    // The MTL file stands beside the OBJ file; a space would end its name in the OBJ file.
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let library = format!(
+        "{}.mtl",
+        stem.replace(
+            |c: char| c.is_whitespace() || c.is_control() || c == '#',
+            "_"
+        )
+    );
+    let mut export = export_mesh(ctx.snapshot(), only, format, &library, ctx.limits())?;
     let file = path.file_name().unwrap_or_default().to_string_lossy();
     export.report.header.file_name = Some(file.to_string());
     export.report.header.application = Some("meshbuilder".to_owned());
@@ -302,6 +225,9 @@ fn export(ctx: &mut Context<'_>, p: ExportParams) -> Result<Exported> {
     let report = serde_json::to_value(&export.report)
         .map_err(|e| Error::new(arc_command::error::codes::RESULT_INVALID).with_source(e))?;
     ctx.checkpoint()?;
+    if let Some(materials) = &export.materials {
+        replace(ctx, &path.with_file_name(&library), materials)?;
+    }
     replace(ctx, path, &export.bytes)?;
     Ok(Exported {
         file: file.into_owned(),

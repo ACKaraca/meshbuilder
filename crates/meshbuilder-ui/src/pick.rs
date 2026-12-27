@@ -4,12 +4,15 @@
 //! one on the screen within [`APERTURE`] pixels that no face hides. Every object of the scene
 //! hides what is behind it.
 
+use std::sync::{Arc, OnceLock};
+
 use arc_base::math::{Point3, Vector3};
 use arc_base::{Limits, ObjectId, Result};
 use arc_doc::Snapshot;
 use arc_geom::view::{Projection, ViewFrame};
 use arc_mesh::{MeshBvh, Ray, TriMesh};
-use meshbuilder_model::scene::{self, OBJECT};
+use meshbuilder_model::animation::{visible_at, world_matrix_at};
+use meshbuilder_model::scene::{self, OBJECT, SceneObject};
 use meshbuilder_model::{ComponentId, PolyMesh};
 
 /// How far from the pointer a vertex or an edge is still picked, in pixels.
@@ -17,7 +20,7 @@ pub const APERTURE: f64 = 8.0;
 
 /// The part of the distance to a point by which a face may lie in front of it without hiding it:
 /// the faces around a vertex pass through it.
-const TOUCH: f64 = 1.0e-6;
+pub(crate) const TOUCH: f64 = 1.0e-6;
 
 /// What a click in the viewport picks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -53,6 +56,8 @@ pub struct Pointer {
     pub at: Point3,
     /// The pixels that span one unit on that plane.
     pub pixels_per_unit: f64,
+    /// Parts behind a face are picked too: the picture shows them.
+    pub through: bool,
 }
 
 impl Pointer {
@@ -104,13 +109,15 @@ impl Pointer {
 }
 
 /// A mesh of the scene where it stands.
+#[derive(Debug)]
 pub(crate) struct Placed {
     pub(crate) object: ObjectId,
-    pub(crate) mesh: PolyMesh,
+    pub(crate) mesh: Arc<PolyMesh>,
     pub(crate) points: Vec<Point3>,
     /// The placement turns the faces inside out.
     pub(crate) mirrored: bool,
-    triangles: TriMesh,
+    /// The edges of the mesh, listed when they are first asked for.
+    pub(crate) edges: OnceLock<Vec<[u32; 2]>>,
 }
 
 impl Placed {
@@ -124,33 +131,122 @@ impl Placed {
     }
 }
 
-/// The meshes of the scene.
-// shortcut: every pick reads and places the whole scene, keep it per revision when picking in
-// large scenes takes longer than a frame.
-pub(crate) fn placed(snapshot: &Snapshot) -> Result<Vec<Placed>> {
-    let limits = Limits::DEFAULT;
-    let mut out = Vec::new();
-    for (_, object) in snapshot.iter_type(OBJECT)? {
-        let Some(mesh) = scene::mesh_of(snapshot, object.id, &limits)? else {
-            continue;
-        };
-        let matrix = scene::world_matrix(snapshot, object.id)?;
-        let triangles = mesh.to_triangles(&matrix, &limits)?;
-        if triangles.triangle_count() > 0 {
-            out.push(Placed {
-                object: object.id,
-                mirrored: matrix.is_mirrored(),
-                points: mesh
-                    .vertices()
-                    .iter()
-                    .map(|(_, p)| matrix.point(p))
-                    .collect(),
-                mesh,
-                triangles,
-            });
+/// The visible meshes of a document, prepared for picking.
+#[derive(Debug, Default)]
+pub struct Scene {
+    meshes: Vec<(Placed, TriMesh)>,
+}
+
+/// The search trees over the faces of a [`Scene`].
+// shortcut: built for every click, keep them when `arc-mesh` has a tree that owns its mesh.
+struct Trees<'a>(Vec<(&'a Placed, MeshBvh<'a>)>);
+
+impl<'a> Trees<'a> {
+    /// The first face `ray` meets: the distance, its mesh and the triangle.
+    fn first(&self, ray: &Ray) -> Result<Option<(f64, &'a Placed, u32)>> {
+        let mut best: Option<(f64, &Placed, u32)> = None;
+        for (placed, tree) in &self.0 {
+            if let Some(hit) = tree.first_hit(ray)?
+                && best.is_none_or(|(distance, _, _)| hit.distance < distance)
+            {
+                best = Some((hit.distance, *placed, hit.triangle));
+            }
         }
+        Ok(best)
     }
-    Ok(out)
+}
+
+impl Scene {
+    /// The meshes of `snapshot` at `frame` as `mode` picks them: whole objects as they are drawn, their
+    /// components in the mesh that is edited. An object that cannot be read is not drawn either,
+    /// so it is left out.
+    ///
+    /// # Errors
+    /// `doc.type.*` when the types are not registered.
+    pub fn read(snapshot: &Snapshot, mode: Mode, frame: i32) -> Result<Self> {
+        let objects = snapshot.iter_type(OBJECT)?;
+        let meshes =
+            objects.filter_map(|(_, object)| place(snapshot, object.id, mode, frame).ok()?);
+        Ok(Self {
+            meshes: meshes.collect(),
+        })
+    }
+
+    pub(crate) fn placed(&self) -> impl Iterator<Item = &Placed> {
+        self.meshes.iter().map(|(placed, _)| placed)
+    }
+
+    fn trees(&self) -> Result<Trees<'_>> {
+        let meshes = self.meshes.iter();
+        meshes
+            .map(|(placed, mesh)| Ok((placed, MeshBvh::build(mesh, &Limits::DEFAULT)?)))
+            .collect::<Result<_>>()
+            .map(Trees)
+    }
+
+    /// The vertex nearest to the pointer on the screen, less those that `skip` names.
+    pub(crate) fn vertex_near(
+        &self,
+        pointer: &Pointer,
+        skip: impl Fn(ObjectId, ComponentId) -> bool,
+    ) -> Option<Point3> {
+        let every = self.placed().flat_map(|p| {
+            let found = near(pointer, p, Mode::Vertex).into_iter();
+            found.map(|(distance, at, component)| (distance, at, p.object, component))
+        });
+        every
+            .filter(|(_, _, object, component)| {
+                matches!(component, Component::Vertex(id) if !skip(*object, *id))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, at, ..)| at)
+    }
+
+    /// The place on the first face under the pointer.
+    ///
+    /// # Errors
+    /// The errors of `arc-mesh`.
+    pub fn surface(&self, pointer: &Pointer) -> Result<Option<(ObjectId, Point3)>> {
+        let Some((start, direction, _)) = pointer.sight(&pointer.at) else {
+            return Ok(None);
+        };
+        let hit = self.trees()?.first(&Ray::new(start, direction)?)?;
+        Ok(hit.map(|(distance, placed, _)| (placed.object, start + direction * distance)))
+    }
+}
+
+fn place(
+    snapshot: &Snapshot,
+    id: ObjectId,
+    mode: Mode,
+    frame: i32,
+) -> Result<Option<(Placed, TriMesh)>> {
+    let limits = Limits::DEFAULT;
+    if !visible_at(snapshot, id, f64::from(frame))? || SceneObject::of(snapshot, id)?.locked {
+        return Ok(None);
+    }
+    let mesh = if mode == Mode::Object {
+        scene::evaluated(snapshot, id, &limits)?.map(|e| Arc::clone(&e.mesh))
+    } else {
+        scene::mesh_of(snapshot, id, &limits)?
+    };
+    let Some(mesh) = mesh else {
+        return Ok(None);
+    };
+    let matrix = world_matrix_at(snapshot, id, f64::from(frame))?;
+    let triangles = mesh.to_triangles(&matrix, &limits)?;
+    if triangles.triangle_count() == 0 {
+        return Ok(None);
+    }
+    let points = mesh.vertices().iter().map(|(_, p)| matrix.point(p));
+    let placed = Placed {
+        object: id,
+        mirrored: matrix.is_mirrored(),
+        points: points.collect(),
+        mesh,
+        edges: OnceLock::new(),
+    };
+    Ok(Some((placed, triangles)))
 }
 
 /// The nearest place to the origin of the screen segment `a`-`b`: its distance and its part of
@@ -168,7 +264,11 @@ pub(crate) fn nearest(a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
 
 /// The components of `placed` near the pointer: the distance on the screen, the place in the
 /// scene and the component.
-fn near(pointer: &Pointer, placed: &Placed, mode: Mode) -> Vec<(f64, Point3, Component)> {
+pub(crate) fn near(
+    pointer: &Pointer,
+    placed: &Placed,
+    mode: Mode,
+) -> Vec<(f64, Point3, Component)> {
     let Some(cursor) = pointer.on_screen(&pointer.at) else {
         return Vec::new();
     };
@@ -210,10 +310,10 @@ fn near(pointer: &Pointer, placed: &Placed, mode: Mode) -> Vec<(f64, Point3, Com
             })
             .collect(),
         Mode::Edge => placed
-            .mesh
-            .edges()
-            .all
-            .into_iter()
+            .edges
+            .get_or_init(|| placed.mesh.edges().all)
+            .iter()
+            .copied()
             .filter_map(edge)
             .collect(),
         Mode::Object | Mode::Face => Vec::new(),
@@ -226,9 +326,9 @@ fn near(pointer: &Pointer, placed: &Placed, mode: Mode) -> Vec<(f64, Point3, Com
 /// one is given. [`Mode::Object`] picks nothing.
 ///
 /// # Errors
-/// The errors of the model and of `arc-mesh` for an object that cannot be read or placed.
+/// The errors of `arc-mesh`.
 pub fn pick(
-    snapshot: &Snapshot,
+    scene: &Scene,
     pointer: &Pointer,
     mode: Mode,
     only: Option<ObjectId>,
@@ -236,35 +336,21 @@ pub fn pick(
     if mode == Mode::Object {
         return Ok(None);
     }
-    let scene = placed(snapshot)?;
-    let trees = scene
-        .iter()
-        .map(|p| Ok((p, MeshBvh::build(&p.triangles, &Limits::DEFAULT)?)))
-        .collect::<Result<Vec<_>>>()?;
-    let first = |ray: &Ray| -> Result<Option<(f64, &Placed, u32)>> {
-        let mut best: Option<(f64, &Placed, u32)> = None;
-        for (placed, tree) in &trees {
-            if let Some(hit) = tree.first_hit(ray)?
-                && best.is_none_or(|(distance, _, _)| hit.distance < distance)
-            {
-                best = Some((hit.distance, placed, hit.triangle));
-            }
-        }
-        Ok(best)
-    };
     let wanted = |object: ObjectId| only.is_none_or(|o| o == object);
     if mode == Mode::Face {
         let Some((start, direction, _)) = pointer.sight(&pointer.at) else {
             return Ok(None);
         };
-        return Ok(first(&Ray::new(start, direction)?)?
+        return Ok(scene
+            .trees()?
+            .first(&Ray::new(start, direction)?)?
             .filter(|(_, placed, _)| wanted(placed.object))
             .and_then(|(_, placed, triangle)| {
                 Some((placed.object, Component::Face(placed.face_of(triangle)?)))
             }));
     }
     let mut found: Vec<_> = scene
-        .iter()
+        .placed()
         .filter(|p| wanted(p.object))
         .flat_map(|p| {
             near(pointer, p, mode)
@@ -273,11 +359,19 @@ pub fn pick(
         })
         .collect();
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if found.is_empty() {
+        return Ok(None);
+    }
+    if pointer.through {
+        return Ok(found.first().map(|(_, _, component)| *component));
+    }
+    let trees = scene.trees()?;
     for (_, point, component) in found {
         let Some((start, direction, distance)) = pointer.sight(&point) else {
             continue;
         };
-        if first(&Ray::new(start, direction)?)?
+        if trees
+            .first(&Ray::new(start, direction)?)?
             .is_none_or(|(hit, _, _)| hit >= distance * (1.0 - TOUCH))
         {
             return Ok(Some(component));

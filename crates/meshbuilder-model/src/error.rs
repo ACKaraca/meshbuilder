@@ -133,6 +133,189 @@ pub mod codes {
         message_id: "mb-model-wrong-type",
     };
 
+    /// The setting of the argument `field` is outside its range.
+    pub const SETTING_RANGE: ErrorCode = ErrorCode {
+        code: "mb.model.setting_range",
+        category: Category::InvalidInput,
+        message_id: "mb-model-setting-range",
+    };
+    /// A text of a field is not the settings it should hold.
+    pub const SETTINGS_INVALID: ErrorCode = ErrorCode {
+        code: "mb.model.settings_invalid",
+        category: Category::CorruptData,
+        message_id: "mb-model-settings-invalid",
+    };
+    /// The faces have no texture coordinates to move or pack.
+    pub const UV_MISSING: ErrorCode = ErrorCode {
+        code: "mb.model.uv_missing",
+        category: Category::InvalidInput,
+        message_id: "mb-model-uv-missing",
+    };
+    /// A modifier that needs another object has none.
+    pub const MODIFIER_TARGET: ErrorCode = ErrorCode {
+        code: "mb.model.modifier_target",
+        category: Category::InvalidInput,
+        message_id: "mb-model-modifier-target",
+    };
+    /// The object a modifier refers to does not exist any more or has no usable mesh.
+    pub const MODIFIER_TARGET_MISSING: ErrorCode = ErrorCode {
+        code: "mb.model.modifier_target_missing",
+        category: Category::NotFound,
+        message_id: "mb-model-modifier-target-missing",
+    };
+    /// The objects modifiers refer to form a circle, or a chain longer than the argument `max`.
+    pub const MODIFIER_CYCLE: ErrorCode = ErrorCode {
+        code: "mb.model.modifier_cycle",
+        category: Category::Conflict,
+        message_id: "mb-model-modifier-cycle",
+    };
+    /// The mesh has no size along the axis of a modifier.
+    pub const MODIFIER_FLAT: ErrorCode = ErrorCode {
+        code: "mb.model.modifier_flat",
+        category: Category::InvalidInput,
+        message_id: "mb-model-modifier-flat",
+    };
+    /// A body to combine is not closed.
+    pub const BOOLEAN_OPEN: ErrorCode = ErrorCode {
+        code: "mb.model.boolean_open",
+        category: Category::InvalidInput,
+        message_id: "mb-model-boolean-open",
+    };
+    /// Two bodies touch in a way that cannot be computed.
+    pub const BOOLEAN_FAILED: ErrorCode = ErrorCode {
+        code: "mb.model.boolean_failed",
+        category: Category::FailedOperation,
+        message_id: "mb-model-boolean-failed",
+    };
+    /// The surface to sweep has no border.
+    pub const PROFILE_CLOSED: ErrorCode = ErrorCode {
+        code: "mb.model.profile_closed",
+        category: Category::InvalidInput,
+        message_id: "mb-model-profile-closed",
+    };
+    /// The surface to sweep lies along the way of the sweep.
+    pub const PROFILE_FLAT: ErrorCode = ErrorCode {
+        code: "mb.model.profile_flat",
+        category: Category::InvalidInput,
+        message_id: "mb-model-profile-flat",
+    };
+    /// An edge of more than two faces, or of two that look in opposite directions, is in the way.
+    pub const EDGE_SHARED: ErrorCode = ErrorCode {
+        code: "mb.model.edge_shared",
+        category: Category::InvalidInput,
+        message_id: "mb-model-edge-shared",
+    };
+    /// No picked edge lies between two faces.
+    pub const BEVEL_BORDER: ErrorCode = ErrorCode {
+        code: "mb.model.bevel_border",
+        category: Category::InvalidInput,
+        message_id: "mb-model-bevel-border",
+    };
+    /// What is picked are not two separate groups of faces or rows of border edges.
+    pub const BRIDGE_LOOPS: ErrorCode = ErrorCode {
+        code: "mb.model.bridge_loops",
+        category: Category::InvalidInput,
+        message_id: "mb-model-bridge-loops",
+    };
+    /// The bridge would run along edges that already have two faces.
+    pub const BRIDGE_TOUCHES: ErrorCode = ErrorCode {
+        code: "mb.model.bridge_touches",
+        category: Category::InvalidInput,
+        message_id: "mb-model-bridge-touches",
+    };
+    /// There is no hole at what is picked.
+    pub const NO_HOLE: ErrorCode = ErrorCode {
+        code: "mb.model.no_hole",
+        category: Category::InvalidInput,
+        message_id: "mb-model-no-hole",
+    };
+    /// The plane cuts no face.
+    pub const SLICE_MISSES: ErrorCode = ErrorCode {
+        code: "mb.model.slice_misses",
+        category: Category::InvalidInput,
+        message_id: "mb-model-slice-misses",
+    };
+    /// A knife path has fewer than two points or too many.
+    pub const KNIFE_POINTS: ErrorCode = ErrorCode {
+        code: "mb.model.knife_points",
+        category: Category::InvalidInput,
+        message_id: "mb-model-knife-points",
+    };
+    /// The point of the path with the number in the argument `point` is not on the mesh.
+    pub const KNIFE_OFF_MESH: ErrorCode = ErrorCode {
+        code: "mb.model.knife_off_mesh",
+        category: Category::InvalidInput,
+        message_id: "mb-model-knife-off-mesh",
+    };
+    /// The part of the path from the point in the argument `point` leaves its face or crosses the path.
+    pub const KNIFE_BLOCKED: ErrorCode = ErrorCode {
+        code: "mb.model.knife_blocked",
+        category: Category::InvalidInput,
+        message_id: "mb-model-knife-blocked",
+    };
+
+    /// The request would change nothing.
+    pub const NOTHING_TO_CHANGE: ErrorCode = ErrorCode {
+        code: "mb.model.nothing_to_change",
+        category: Category::InvalidInput,
+        message_id: "mb-model-nothing-to-change",
+    };
+    /// The faces around what is picked do not join into one polygon.
+    pub const DISSOLVE_UNAVAILABLE: ErrorCode = ErrorCode {
+        code: "mb.model.dissolve_unavailable",
+        category: Category::InvalidInput,
+        message_id: "mb-model-dissolve-unavailable",
+    };
+    /// No picked edge has a face on both sides.
+    pub const RIP_UNAVAILABLE: ErrorCode = ErrorCode {
+        code: "mb.model.rip_unavailable",
+        category: Category::InvalidInput,
+        message_id: "mb-model-rip-unavailable",
+    };
+    /// No picked edge lies between two faces that it can turn in.
+    pub const SPIN_UNAVAILABLE: ErrorCode = ErrorCode {
+        code: "mb.model.spin_unavailable",
+        category: Category::InvalidInput,
+        message_id: "mb-model-spin-unavailable",
+    };
+    /// No face has two picked vertices that an edge inside it can join.
+    pub const CONNECT_UNAVAILABLE: ErrorCode = ErrorCode {
+        code: "mb.model.connect_unavailable",
+        category: Category::InvalidInput,
+        message_id: "mb-model-connect-unavailable",
+    };
+    /// The picked edges have no neighboring edges to slide along.
+    pub const SLIDE_UNAVAILABLE: ErrorCode = ErrorCode {
+        code: "mb.model.slide_unavailable",
+        category: Category::InvalidInput,
+        message_id: "mb-model-slide-unavailable",
+    };
+
+    /// The setting or sample value of a brush in the argument `setting` is out of its range.
+    pub const BRUSH_INVALID: ErrorCode = ErrorCode {
+        code: "mb.model.brush_invalid",
+        category: Category::InvalidInput,
+        message_id: "mb-model-brush-invalid",
+    };
+    /// A stroke moved no vertex.
+    pub const BRUSH_MISSES: ErrorCode = ErrorCode {
+        code: "mb.model.brush_misses",
+        category: Category::InvalidInput,
+        message_id: "mb-model-brush-misses",
+    };
+    /// The object is no camera.
+    pub const NO_CAMERA: ErrorCode = ErrorCode {
+        code: "mb.model.no_camera",
+        category: Category::InvalidInput,
+        message_id: "mb-model-no-camera",
+    };
+    /// The vertices are equally far from their middle already, as the corners of a box are.
+    pub const ALREADY_ROUND: ErrorCode = ErrorCode {
+        code: "mb.model.already_round",
+        category: Category::InvalidInput,
+        message_id: "mb-model-already-round",
+    };
+
     /// Every code of this crate.
     pub const ALL: &[ErrorCode] = &[
         MESH_INVALID,
@@ -156,6 +339,36 @@ pub mod codes {
         HIERARCHY_CYCLE,
         HIERARCHY_TOO_DEEP,
         WRONG_TYPE,
+        SETTING_RANGE,
+        SETTINGS_INVALID,
+        UV_MISSING,
+        MODIFIER_TARGET,
+        MODIFIER_TARGET_MISSING,
+        MODIFIER_CYCLE,
+        MODIFIER_FLAT,
+        BOOLEAN_OPEN,
+        BOOLEAN_FAILED,
+        PROFILE_CLOSED,
+        PROFILE_FLAT,
+        EDGE_SHARED,
+        BEVEL_BORDER,
+        BRIDGE_LOOPS,
+        BRIDGE_TOUCHES,
+        NO_HOLE,
+        SLICE_MISSES,
+        KNIFE_POINTS,
+        KNIFE_OFF_MESH,
+        KNIFE_BLOCKED,
+        NOTHING_TO_CHANGE,
+        DISSOLVE_UNAVAILABLE,
+        RIP_UNAVAILABLE,
+        SPIN_UNAVAILABLE,
+        CONNECT_UNAVAILABLE,
+        SLIDE_UNAVAILABLE,
+        BRUSH_INVALID,
+        BRUSH_MISSES,
+        NO_CAMERA,
+        ALREADY_ROUND,
     ];
 }
 

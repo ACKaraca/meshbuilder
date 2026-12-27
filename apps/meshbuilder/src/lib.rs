@@ -8,31 +8,38 @@ use arc_app::commands as app;
 use arc_app::product::{
     Entry, Extractor, FileType, PathDialog, PathFilter, PathMode, Product, ProductBuilder,
 };
-use arc_app::shell::{
-    self, CommandLinePanel, InitialView, OutlinerPanel, PropertiesPanel, ShellConfig, ToolItem,
-    ViewportPanel,
-};
+use arc_app::shell::{self, CommandLinePanel, InitialView, ShellConfig, ViewportPanel};
 use arc_base::{Error, Result};
-use arc_command::Clock;
+use arc_command::{Clock, Registry};
 use arc_doc::package::LockOwner;
 use arc_gpu::extract::Extractor as Extract;
 use arc_ui::{Axis, Binding, Dock, DockLayout, Menu, MenuItem};
-use meshbuilder_commands::mesh::{EXTRUDE, INSET, LOOP, MERGE, SUBDIVIDE};
-use meshbuilder_commands::object::{CREATE, DELETE, DUPLICATE, SET_FIELD};
+use meshbuilder_commands::object::{DELETE, DUPLICATE};
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::scene::OBJECT;
-use meshbuilder_ui::interaction::MeshInteraction;
+use meshbuilder_ui::interaction::{MeshInteraction, Names};
+use meshbuilder_ui::live::Live;
+use meshbuilder_ui::materials::MaterialsPanel;
+use meshbuilder_ui::panels::{OutlinerPanel, PropertiesPanel};
+use meshbuilder_ui::picture::{self, PICTURE, SEQUENCE};
+use meshbuilder_ui::timeline::TimelinePanel;
 
+pub mod chrome;
 pub mod extract;
+pub use meshbuilder_ui::shade;
 
 /// The viewport panel.
 pub const VIEWPORT: &str = "meshbuilder.viewport";
 /// The property grid.
 pub const PROPERTIES: &str = "meshbuilder.properties";
+/// The materials of the document.
+pub const MATERIALS: &str = "meshbuilder.materials";
 /// The list of the scene.
 pub const OUTLINER: &str = "meshbuilder.outliner";
 /// The command line.
 pub const COMMAND_LINE: &str = "meshbuilder.command_line";
+/// The timeline.
+pub const TIMELINE: &str = "meshbuilder.timeline";
 
 /// A message of the application.
 struct Message {
@@ -51,53 +58,17 @@ const PANEL_VIEWPORT: Message = Message {
 const PANEL_PROPERTIES: Message = Message {
     message_id: "mb-app-panel-properties",
 };
+const PANEL_MATERIALS: Message = Message {
+    message_id: "mb-app-panel-materials",
+};
 const PANEL_OUTLINER: Message = Message {
     message_id: "mb-app-panel-outliner",
 };
 const PANEL_COMMAND_LINE: Message = Message {
     message_id: "mb-app-panel-command-line",
 };
-const TOOL_BOX: Message = Message {
-    message_id: "mb-app-tool-box",
-};
-const TOOL_PLANE: Message = Message {
-    message_id: "mb-app-tool-plane",
-};
-const TOOL_CYLINDER: Message = Message {
-    message_id: "mb-app-tool-cylinder",
-};
-const TOOL_SPHERE: Message = Message {
-    message_id: "mb-app-tool-sphere",
-};
-const TOOL_EXTRUDE: Message = Message {
-    message_id: "mb-app-tool-extrude",
-};
-const TOOL_INSET: Message = Message {
-    message_id: "mb-app-tool-inset",
-};
-const TOOL_SUBDIVIDE: Message = Message {
-    message_id: "mb-app-tool-subdivide",
-};
-const TOOL_LOOP: Message = Message {
-    message_id: "mb-app-tool-loop",
-};
-const TOOL_MERGE: Message = Message {
-    message_id: "mb-app-tool-merge",
-};
-const TOOL_DUPLICATE: Message = Message {
-    message_id: "mb-app-tool-duplicate",
-};
-const TOOL_DELETE: Message = Message {
-    message_id: "mb-app-tool-delete",
-};
-const TOOL_UNDO: Message = Message {
-    message_id: "mb-app-tool-undo",
-};
-const TOOL_REDO: Message = Message {
-    message_id: "mb-app-tool-redo",
-};
-const TOOL_ZOOM_EXTENTS: Message = Message {
-    message_id: "mb-app-tool-zoom-extents",
+const PANEL_TIMELINE: Message = Message {
+    message_id: "mb-app-panel-timeline",
 };
 const MENU_MODEL: Message = Message {
     message_id: "mb-app-menu-model",
@@ -107,12 +78,6 @@ const IMPORT_TITLE: Message = Message {
 };
 const IMPORT_FILTER: Message = Message {
     message_id: "mb-app-import-filter",
-};
-const TOOL_IMPORT: Message = Message {
-    message_id: "mb-app-tool-import",
-};
-const TOOL_EXPORT: Message = Message {
-    message_id: "mb-app-tool-export",
 };
 const EXPORT_TITLE: Message = Message {
     message_id: "mb-app-export-title",
@@ -124,7 +89,34 @@ const EXPORT_FILTER_STL: Message = Message {
     message_id: "mb-app-export-filter-stl",
 };
 
-fn entry(id: &str, label: &Message, make: fn() -> Box<dyn shell::Panel>) -> Entry {
+const EXPORT_FILTER_PLY: Message = Message {
+    message_id: "mb-app-export-filter-ply",
+};
+const EXPORT_FILTER_GLB: Message = Message {
+    message_id: "mb-app-export-filter-glb",
+};
+const PICTURE_TITLE: Message = Message {
+    message_id: "mb-app-picture-title",
+};
+const SEQUENCE_TITLE: Message = Message {
+    message_id: "mb-app-sequence-title",
+};
+const PICTURE_FILTER: Message = Message {
+    message_id: "mb-app-picture-filter",
+};
+
+/// The commands of the window: those of the document and the picture.
+fn commands() -> Result<Registry> {
+    let mut registry = meshbuilder_commands::registry()?;
+    picture::register(&mut registry)?;
+    Ok(registry)
+}
+
+fn entry(
+    id: &str,
+    label: &Message,
+    make: impl Fn() -> Box<dyn shell::Panel> + Send + Sync + 'static,
+) -> Entry {
     Entry {
         id: id.into(),
         message_id: label.message_id.into(),
@@ -133,14 +125,15 @@ fn entry(id: &str, label: &Message, make: fn() -> Box<dyn shell::Panel>) -> Entr
 }
 
 /// The product of the application: the types and commands of `meshbuilder-commands`, the shell
-/// commands and settings, the `meshb` package, four panels and the extractor of scene objects.
+/// commands and settings, the `meshb` package, five panels and the extractor of scene objects.
 ///
 /// # Errors
 /// The registries' errors; none occur for this set.
 pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
+    let live = Live::default();
     let mut builder = ProductBuilder::new("meshbuilder", env!("CARGO_PKG_VERSION"))
         .with_types(meshbuilder_commands::types()?)
-        .with_commands(meshbuilder_commands::registry()?);
+        .with_commands(commands()?);
     app::register(builder.commands_mut())?;
     shell::prefs::register_settings(&mut builder)?;
     builder.package_extension("meshb");
@@ -153,11 +146,20 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
     builder.panel(entry(VIEWPORT, &PANEL_VIEWPORT, || {
         shell::panel(ViewportPanel::new())
     }))?;
-    builder.panel(entry(PROPERTIES, &PANEL_PROPERTIES, || {
-        shell::panel(PropertiesPanel::new(SET_FIELD))
+    let shown = live.clone();
+    builder.panel(entry(PROPERTIES, &PANEL_PROPERTIES, move || {
+        shell::panel(PropertiesPanel::new(shown.clone()))
+    }))?;
+    let shown = live.clone();
+    builder.panel(entry(MATERIALS, &PANEL_MATERIALS, move || {
+        shell::panel(MaterialsPanel::new(shown.clone()))
     }))?;
     builder.panel(entry(OUTLINER, &PANEL_OUTLINER, || {
         shell::panel(OutlinerPanel::default())
+    }))?;
+    let shown = live.clone();
+    builder.panel(entry(TIMELINE, &PANEL_TIMELINE, move || {
+        shell::panel(TimelinePanel::new(shown.clone()))
     }))?;
     builder.panel(entry(COMMAND_LINE, &PANEL_COMMAND_LINE, || {
         shell::panel(CommandLinePanel)
@@ -165,11 +167,26 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
     builder.extractor(Extractor {
         id: "meshbuilder.scene".into(),
         types: vec![OBJECT.into()],
-        factory: Arc::new(|| -> Extract { shell::extractor(extract::extract) }),
+        factory: Arc::new({
+            let live = live.clone();
+            move || -> Extract {
+                let live = live.clone();
+                shell::extractor(move |snapshot, object, cancel| {
+                    extract::extract(&live, snapshot, object, cancel)
+                })
+            }
+        }),
     })?;
     builder.extraction_dependents(extract::dependents);
-    let commands = meshbuilder_commands::registry()?;
-    builder.interaction(move || Box::new(MeshInteraction::new(commands.clone())));
+    let commands = self::commands()?;
+    // The identifier itself is a readable name when a catalog does not load.
+    let names: Names = |language, id| {
+        localizer(&[language.to_owned()]).map_or_else(|_| id.to_owned(), |l| l.format(id, &[]).text)
+    };
+    builder.interaction(move || {
+        let controller = MeshInteraction::new(commands.clone(), live.clone(), names);
+        Box::new(controller)
+    });
     let filter = |label: &Message, extension: &str| PathFilter {
         message_id: label.message_id.into(),
         extensions: vec![extension.into()],
@@ -182,10 +199,23 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
             filters: vec![
                 filter(&EXPORT_FILTER_OBJ, "obj"),
                 filter(&EXPORT_FILTER_STL, "stl"),
+                filter(&EXPORT_FILTER_PLY, "ply"),
+                filter(&EXPORT_FILTER_GLB, "glb"),
             ],
             default_name: Some("{document}.obj".into()),
         },
     );
+    for (command, title) in [(PICTURE, &PICTURE_TITLE), (SEQUENCE, &SEQUENCE_TITLE)] {
+        builder.path_dialog(
+            command,
+            PathDialog {
+                mode: PathMode::Save,
+                title: title.message_id.into(),
+                filters: vec![filter(&PICTURE_FILTER, "png")],
+                default_name: Some("{document}.png".into()),
+            },
+        );
+    }
     let extensions = ["obj", "stl", "ply", "glb", "gltf"];
     builder.path_dialog(
         IMPORT_MESH,
@@ -209,17 +239,8 @@ fn tabs(panel: &str) -> Dock {
     }
 }
 
-/// A button that submits `line` to the command line.
-fn button(label: &Message, line: impl Into<String>) -> ToolItem {
-    ToolItem::Button {
-        label: label.message_id.into(),
-        hint: None,
-        line: line.into(),
-    }
-}
-
 /// The shell configuration: the viewport in the middle, the scene list and the property grid on
-/// the right, the command line below. `seed` seeds the invocations (see [`ShellConfig::seed`]).
+/// the right, the command line and the timeline below. `seed` seeds the invocations (see [`ShellConfig::seed`]).
 ///
 /// # Errors
 /// None for this layout and menu; their validation errors otherwise.
@@ -230,9 +251,14 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
         first: Box::new(first),
         second: Box::new(second),
     };
-    let right = split(Axis::Vertical, 0.4, tabs(OUTLINER), tabs(PROPERTIES));
+    let settings = Dock::Tabs {
+        tabs: vec![PROPERTIES.to_owned(), MATERIALS.to_owned()],
+        active: 0,
+    };
+    let right = split(Axis::Vertical, 0.3, tabs(OUTLINER), settings);
     let top = split(Axis::Horizontal, 0.75, tabs(VIEWPORT), right);
-    let root = split(Axis::Vertical, 0.8, top, tabs(COMMAND_LINE));
+    let below = split(Axis::Horizontal, 0.4, tabs(COMMAND_LINE), tabs(TIMELINE));
+    let root = split(Axis::Vertical, 0.86, top, below);
     let binding = |keys: &str, command: &str| Binding {
         keys: keys.into(),
         command: command.into(),
@@ -249,8 +275,12 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
             MenuItem::Separator,
             item(IMPORT_MESH),
             item(EXPORT_MESH),
+            item(PICTURE),
+            item(SEQUENCE),
         ],
     });
+    let mut registry = commands()?;
+    app::register(&mut registry)?;
     Ok(ShellConfig {
         layout: DockLayout::new(root, Vec::new())?,
         menu: Menu::new(menu)?,
@@ -269,34 +299,11 @@ pub fn config(seed: u64) -> Result<ShellConfig> {
             theme: arc_ui::ThemeId::Dark,
             ..arc_ui::Appearance::default()
         },
-        toolbar: vec![
-            button(&TOOL_BOX, format!("{CREATE} box")),
-            button(&TOOL_PLANE, format!("{CREATE} plane")),
-            button(&TOOL_CYLINDER, format!("{CREATE} cylinder")),
-            button(&TOOL_SPHERE, format!("{CREATE} sphere")),
-            ToolItem::Separator,
-            button(&TOOL_EXTRUDE, EXTRUDE),
-            button(&TOOL_INSET, INSET),
-            button(&TOOL_SUBDIVIDE, SUBDIVIDE),
-            button(&TOOL_LOOP, LOOP),
-            button(&TOOL_MERGE, MERGE),
-            ToolItem::Separator,
-            button(&TOOL_DUPLICATE, DUPLICATE),
-            button(&TOOL_DELETE, DELETE),
-            button(&TOOL_UNDO, app::EDIT_UNDO),
-            button(&TOOL_REDO, app::EDIT_REDO),
-            ToolItem::Separator,
-            button(&TOOL_IMPORT, IMPORT_MESH),
-            button(&TOOL_EXPORT, EXPORT_MESH),
-            ToolItem::Separator,
-            ToolItem::ZoomExtents {
-                label: TOOL_ZOOM_EXTENTS.message_id.into(),
-            },
-        ],
-        command_tabs: Vec::new(),
+        toolbar: Vec::new(),
+        command_tabs: chrome::command_tabs(&registry),
         offer_contextual_tabs: false,
         quick_access: Vec::new(),
-        icons: Vec::new(),
+        icons: chrome::icons(),
         status: Vec::new(),
         status_text: None,
         display: None,

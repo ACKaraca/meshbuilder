@@ -4,13 +4,12 @@
 
 use std::collections::HashSet;
 
+use arc_base::ObjectId;
 use arc_base::math::Point3;
-use arc_base::{ObjectId, Result};
-use arc_doc::Snapshot;
 use arc_geom::view::Projection;
 use meshbuilder_model::mesh::newell;
 
-use crate::pick::{Component, Mode, Placed, Pointer, placed};
+use crate::pick::{Component, Mode, Placed, Pointer, Scene};
 
 /// A rectangle on the screen between two corners, in pixels from the middle of the view.
 #[derive(Debug, Clone, Copy)]
@@ -84,7 +83,7 @@ fn inside(placed: &Placed, pointer: &Pointer, mode: Mode, region: &Region) -> Ve
         outline.is_some_and(|o| region.takes(&o))
     };
     let edges = placed.mesh.edges();
-    let open = edges.border > 0;
+    let every_side = edges.border > 0 || pointer.through;
     let looks_here = |corners: &[u32]| {
         let ring: Vec<Point3> = corners
             .iter()
@@ -101,7 +100,7 @@ fn inside(placed: &Placed, pointer: &Pointer, mode: Mode, region: &Region) -> Ve
     };
     let faces = || {
         let every = placed.mesh.faces().iter();
-        every.filter(|(_, corners)| open || looks_here(corners))
+        every.filter(|(_, corners)| every_side || looks_here(corners))
     };
     let id = |v: u32| placed.mesh.vertices().get(v as usize).map(|(id, _)| *id);
     match mode {
@@ -135,22 +134,19 @@ fn inside(placed: &Placed, pointer: &Pointer, mode: Mode, region: &Region) -> Ve
 
 /// The components in `region` and the object they belong to: `first` when it has some there,
 /// else, unless `only_first`, the object with the most.
-///
-/// # Errors
-/// The errors of the model for an object that cannot be read or placed.
+#[must_use]
 pub fn pick_region(
-    snapshot: &Snapshot,
+    scene: &Scene,
     pointer: &Pointer,
     region: &Region,
     mode: Mode,
     first: Option<ObjectId>,
     only_first: bool,
-) -> Result<Option<(ObjectId, Vec<Component>)>> {
-    let found = placed(snapshot)?
-        .iter()
+) -> Option<(ObjectId, Vec<Component>)> {
+    scene
+        .placed()
         .filter(|p| !only_first || Some(p.object) == first)
         .map(|p| (p.object, inside(p, pointer, mode, region)))
         .filter(|(_, components)| !components.is_empty())
-        .max_by_key(|(object, components)| (Some(*object) == first, components.len()));
-    Ok(found)
+        .max_by_key(|(object, components)| (Some(*object) == first, components.len()))
 }

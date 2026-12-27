@@ -18,6 +18,7 @@ use meshbuilder::extract::{dependents, extract};
 use meshbuilder_commands::mesh::{EXTRUDE, MOVE};
 use meshbuilder_commands::object::{CREATE, INSTANCE, PARENT, TRANSFORM};
 use meshbuilder_model::scene::{OBJECT, mesh_of};
+use meshbuilder_ui::live::Live;
 use serde_json::{Value, json};
 
 fn application(dir: &Path) -> Application {
@@ -49,7 +50,9 @@ fn drawn(snapshot: &Snapshot) -> Vec<(usize, usize)> {
         .iter_type(OBJECT)
         .unwrap()
         .map(|(_, object)| {
-            let items = extract(snapshot, object, &Cancel::new()).unwrap().items;
+            let items = extract(&Live::default(), snapshot, object, &Cancel::new())
+                .unwrap()
+                .items;
             let meshes = items.iter().filter(|i| matches!(i, RenderItem::Mesh(_)));
             let lines = items.iter().filter(|i| matches!(i, RenderItem::Lines(_)));
             (meshes.count(), lines.count())
