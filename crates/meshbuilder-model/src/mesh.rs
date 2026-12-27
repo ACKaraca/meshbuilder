@@ -366,7 +366,7 @@ pub fn newell(positions: &[Point3]) -> Option<Vector3> {
 }
 
 /// Two unit axes that span the plane across `normal`, so that `u × v` is `normal`.
-fn plane_axes(normal: &Vector3) -> (Vector3, Vector3) {
+pub(crate) fn plane_axes(normal: &Vector3) -> (Vector3, Vector3) {
     let helper = if normal.x.abs() < normal.z.abs() {
         Vector3::x()
     } else {

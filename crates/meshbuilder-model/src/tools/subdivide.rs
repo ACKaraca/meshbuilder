@@ -2,14 +2,16 @@
 
 use std::collections::BTreeSet;
 
-use arc_base::{Limits, Result};
+use arc_base::math::{Point3, Vector3};
+use arc_base::{Limits, Result, Tolerance};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::faces_or_all;
+use super::outline::check_shared;
 use crate::edit::{Edit, key, middle};
 use crate::identity::{ComponentId, Inputs};
-use crate::mesh::{PolyMesh, sides};
+use crate::mesh::{PolyMesh, newell, sides};
 use crate::operation::{Changed, Operation, Selection, Takes};
 
 /// Splits each face into one quadrilateral per corner, which meet in the middle of the face.
@@ -41,20 +43,75 @@ impl Operation for Subdivide {
     ) -> Result<Changed> {
         let mut out = Changed::new(mesh.clone(), picked.clone());
         for level in 0..self.levels.clamp(1, 6) {
+            let seed = operation.wrapping_add(level.into());
+            // Apart from the identifiers of the levels, which count up from the operation.
+            triangulate(&mut out, !seed, limits)?;
             let faces = faces_or_all(&out.mesh, &out.picked);
-            out = split(
-                &out.mesh,
-                &faces,
-                operation.wrapping_add(level.into()),
-                limits,
-            )?;
+            out = split(&out.mesh, &faces, seed, limits)?;
         }
         Ok(out)
     }
 }
 
-// shortcut: the middle is the average of the corners, which lies outside a strongly concave
-// face; split such a face into convex ones first when they are common.
+/// The point in which the parts of a face meet: the average of the corners, or the center of the
+/// area where a concave face does not surround the first; `None` when neither can be joined to
+/// every side.
+fn center(mesh: &PolyMesh, corners: &[u32]) -> Option<Point3> {
+    let points = mesh.corner_positions(corners);
+    let average = middle(&points);
+    let Some(up) = newell(&points) else {
+        return Some(average);
+    };
+    let sees = |center: &Point3| {
+        let next = points.iter().cycle().skip(1);
+        points.iter().zip(next).all(|(a, b)| {
+            let area = (b - a).cross(&(center - a)).dot(&up);
+            area > Tolerance::DEFAULT.linear * (b - a).norm()
+        })
+    };
+    if corners.len() < 4 || sees(&average) {
+        return Some(average);
+    }
+    let triangles = mesh.triangulate_face(corners).into_iter();
+    let (mut sum, mut whole) = (Vector3::zeros(), 0.0);
+    for p in triangles.map(|t| mesh.corner_positions(&t)) {
+        if let &[a, b, c] = p.as_slice() {
+            let area = (b - a).cross(&(c - a)).dot(&up);
+            sum += (middle(&[a, b, c]) - average) * area;
+            whole += area;
+        }
+    }
+    Some(average + sum / whole).filter(sees)
+}
+
+/// Cuts the picked faces that have no usable middle into triangles, which have one.
+fn triangulate(out: &mut Changed, operation: u128, limits: &Limits) -> Result<()> {
+    let mesh = &out.mesh;
+    let mut faces = faces_or_all(mesh, &out.picked);
+    let corners = |f: usize| mesh.faces().get(f).map(|(_, corners)| corners);
+    faces.retain(|f| corners(*f).is_some_and(|c| center(mesh, c).is_none()));
+    if faces.is_empty() {
+        return Ok(());
+    }
+    let mut edit = Edit::new(mesh, operation);
+    for index in faces {
+        let Some((id, corners)) = mesh.faces().get(index) else {
+            continue;
+        };
+        for (ordinal, part) in (0..).zip(mesh.triangulate_face(corners)) {
+            let made = edit.face(Some(index), Inputs::Ordered(&[*id]), ordinal, part.to_vec())?;
+            if out.picked.faces.contains(id) {
+                out.picked.faces.insert(made);
+            }
+        }
+        edit.remove(index);
+    }
+    let after = edit.finish(limits)?;
+    check_shared(mesh, &after)?;
+    *out = Changed::new(after, std::mem::take(&mut out.picked));
+    Ok(())
+}
+
 fn split(
     mesh: &PolyMesh,
     faces: &BTreeSet<usize>,
@@ -75,8 +132,8 @@ fn split(
                 slot.insert(edit.vertex(Inputs::Set(&ends), 0, at)?);
             }
         }
-        let center = middle(&mesh.corner_positions(corners));
-        let center = edit.vertex(Inputs::Ordered(&[*id]), 0, center)?;
+        let at = center(mesh, corners).unwrap_or_else(|| middle(&mesh.corner_positions(corners)));
+        let center = edit.vertex(Inputs::Ordered(&[*id]), 0, at)?;
         let middles: Vec<u32> = sides(corners)
             .filter_map(|s| on.get(&key(s)).copied())
             .collect();
@@ -110,7 +167,7 @@ fn split(
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
-    use super::super::testing::{assert_near, counts, cube, run, volume};
+    use super::super::testing::{area, assert_near, counts, cube, polygons, run, volume};
     use super::*;
 
     #[test]
@@ -132,5 +189,39 @@ mod tests {
         let twice = run(&Subdivide { levels: 2 }, &cube, &one);
         assert_eq!(twice.picked.faces.len(), 16);
         assert_near(volume(&twice.mesh), 8.0);
+    }
+
+    #[test]
+    fn concave_faces_are_split_inside_their_outline() {
+        // An L whose corners average to its inner corner, and a U no point of which sees every
+        // side.
+        let ell = [[0, 0], [2, 0], [2, 1], [1, 1], [1, 2], [0, 2]];
+        let u = [
+            [0, 0],
+            [3, 0],
+            [3, 3],
+            [2, 3],
+            [2, 1],
+            [1, 1],
+            [1, 3],
+            [0, 3],
+        ];
+        for (points, size) in [(&ell[..], 3.0), (&u[..], 7.0)] {
+            let points = points
+                .iter()
+                .map(|[x, y]| [f64::from(*x), f64::from(*y), 0.0]);
+            let points: Vec<_> = points.collect();
+            let ring = (0..6 + 2 * u32::from(size > 3.0)).collect();
+            let shape = polygons(&points, &[ring]);
+            for levels in [1, 2] {
+                let out = run(&Subdivide { levels }, &shape, &Selection::default()).mesh;
+                assert_near(area(&out), size);
+                let up = crate::edit::face_normals(&out);
+                assert!(
+                    up.iter().all(|n| n.z > 0.999),
+                    "{size}: a face is turned over"
+                );
+            }
+        }
     }
 }

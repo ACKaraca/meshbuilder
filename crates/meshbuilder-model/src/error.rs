@@ -145,6 +145,66 @@ pub mod codes {
         category: Category::CorruptData,
         message_id: "mb-model-settings-invalid",
     };
+    /// An edge of more than two faces, or of two that look in opposite directions, is in the way.
+    pub const EDGE_SHARED: ErrorCode = ErrorCode {
+        code: "mb.model.edge_shared",
+        category: Category::InvalidInput,
+        message_id: "mb-model-edge-shared",
+    };
+    /// No picked edge lies between two faces.
+    pub const BEVEL_BORDER: ErrorCode = ErrorCode {
+        code: "mb.model.bevel_border",
+        category: Category::InvalidInput,
+        message_id: "mb-model-bevel-border",
+    };
+    /// What is picked are not two separate groups of faces or rows of border edges.
+    pub const BRIDGE_LOOPS: ErrorCode = ErrorCode {
+        code: "mb.model.bridge_loops",
+        category: Category::InvalidInput,
+        message_id: "mb-model-bridge-loops",
+    };
+    /// The bridge would run along edges that already have two faces.
+    pub const BRIDGE_TOUCHES: ErrorCode = ErrorCode {
+        code: "mb.model.bridge_touches",
+        category: Category::InvalidInput,
+        message_id: "mb-model-bridge-touches",
+    };
+    /// There is no hole at what is picked.
+    pub const NO_HOLE: ErrorCode = ErrorCode {
+        code: "mb.model.no_hole",
+        category: Category::InvalidInput,
+        message_id: "mb-model-no-hole",
+    };
+    /// The hole has an odd number of sides, or fewer than four.
+    pub const FILL_GRID: ErrorCode = ErrorCode {
+        code: "mb.model.fill_grid",
+        category: Category::InvalidInput,
+        message_id: "mb-model-fill-grid",
+    };
+    /// The plane cuts no face.
+    pub const SLICE_MISSES: ErrorCode = ErrorCode {
+        code: "mb.model.slice_misses",
+        category: Category::InvalidInput,
+        message_id: "mb-model-slice-misses",
+    };
+    /// A knife path has fewer than two points or too many.
+    pub const KNIFE_POINTS: ErrorCode = ErrorCode {
+        code: "mb.model.knife_points",
+        category: Category::InvalidInput,
+        message_id: "mb-model-knife-points",
+    };
+    /// The point of the path with the number in the argument `point` is not on the mesh.
+    pub const KNIFE_OFF_MESH: ErrorCode = ErrorCode {
+        code: "mb.model.knife_off_mesh",
+        category: Category::InvalidInput,
+        message_id: "mb-model-knife-off-mesh",
+    };
+    /// The part of the path from the point in the argument `point` leaves its face or crosses the path.
+    pub const KNIFE_BLOCKED: ErrorCode = ErrorCode {
+        code: "mb.model.knife_blocked",
+        category: Category::InvalidInput,
+        message_id: "mb-model-knife-blocked",
+    };
 
     /// Every code of this crate.
     pub const ALL: &[ErrorCode] = &[
@@ -171,6 +231,16 @@ pub mod codes {
         WRONG_TYPE,
         SETTING_RANGE,
         SETTINGS_INVALID,
+        EDGE_SHARED,
+        BEVEL_BORDER,
+        BRIDGE_LOOPS,
+        BRIDGE_TOUCHES,
+        NO_HOLE,
+        FILL_GRID,
+        SLICE_MISSES,
+        KNIFE_POINTS,
+        KNIFE_OFF_MESH,
+        KNIFE_BLOCKED,
     ];
 }
 

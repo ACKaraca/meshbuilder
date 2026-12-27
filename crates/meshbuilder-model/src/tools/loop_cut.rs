@@ -7,6 +7,7 @@ use arc_base::{Error, Limits, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::attributes::edge_key;
 use crate::edit::{Edit, Links, key};
 use crate::error::codes;
 use crate::identity::{ComponentId, Inputs};
@@ -68,8 +69,8 @@ impl Operation for InsertLoop {
             let here = Selection::of_edges([*edge]).kept(&out.mesh);
             if let Some(edge) = here.edge_indices(&out.mesh).first() {
                 let seed = operation.wrapping_add(turn);
-                let cut = cut(&out.mesh, *edge, &parts, seed, limits)?;
-                made.edges.extend(cut.picked.edges);
+                let cut = cut(&out.mesh, *edge, &parts, seed, &made, limits)?;
+                made = cut.picked;
                 out.mesh = cut.mesh;
             }
         }
@@ -116,12 +117,14 @@ pub(crate) fn band(
     out
 }
 
-/// Cuts the band across `start` at `parts` of the way along its edges.
+/// Cuts the band across `start` at `parts` of the way along its edges. The new edges are picked
+/// with those of `before`, the loops made earlier, which this one may split.
 fn cut(
     mesh: &PolyMesh,
     start: [u32; 2],
     parts: &[f64],
     operation: u128,
+    before: &Selection,
     limits: &Limits,
 ) -> Result<Changed> {
     let links = Links::of(mesh);
@@ -161,7 +164,7 @@ fn cut(
             .flat_map(|side| std::iter::once(side[0]).chain(along(side)))
             .collect()
     };
-    let mut picked: BTreeSet<[ComponentId; 2]> = BTreeSet::new();
+    let mut picked: BTreeSet<[ComponentId; 2]> = before.edges.clone();
     for (index, (id, corners)) in mesh.faces().iter().enumerate() {
         let Some(([a, b, c, d], forward)) = band.get(&index) else {
             if sides(corners).any(|side| on.contains_key(&key(side))) {
@@ -196,10 +199,16 @@ fn cut(
         let [a, b] = *edge;
         let last = if *first == a { b } else { a };
         let chain = [vec![*first], made.clone(), vec![last]].concat();
-        for pair in chain.windows(2) {
-            if let &[from, to] = pair {
-                edit.mark(*edge, [from, to]);
-            }
+        let ids = |edge: [u32; 2]| edge_key(edge.map(|v| edit.vertex_id(v)));
+        let steps = chain
+            .windows(2)
+            .filter_map(|pair| <[u32; 2]>::try_from(pair).ok());
+        let steps: Vec<[u32; 2]> = steps.collect();
+        if before.edges.contains(&ids(*edge)) {
+            picked.extend(steps.iter().map(|step| ids(*step)));
+        }
+        for step in steps {
+            edit.mark(*edge, step);
         }
     }
     Ok(Changed::new(
@@ -213,7 +222,7 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
     use super::super::remove::Delete;
-    use super::super::testing::{assert_near, counts, cube, edges, refused, run, volume};
+    use super::super::testing::{assert_near, counts, cube, edges, refused, run, sphere, volume};
     use super::*;
 
     #[test]
@@ -256,5 +265,27 @@ mod tests {
             let code = refused(&cut, &cube, &Selection::of_edges([edges(&cube)[0]]));
             assert_eq!(code, "mb.model.factor_invalid");
         }
+    }
+
+    #[test]
+    fn loops_from_several_edges_cross_and_stay_picked() {
+        let cube = cube();
+        // One edge along each axis.
+        let corner = cube.vertices()[0].0;
+        let three = edges(&cube).into_iter().filter(|e| e.contains(&corner));
+        let three = Selection::of_edges(three);
+        for count in [1, 2] {
+            let cut = InsertLoop { count, factor: 0.5 };
+            let out = run(&cut, &cube, &three);
+            let n = count as usize + 1;
+            assert_eq!(counts(&out.mesh).1, 6 * n * n);
+            assert_eq!(out.picked.edges.len(), 3 * (n - 1) * 4 * n);
+            assert_near(volume(&out.mesh), 8.0);
+        }
+        // Two edges of one band are one loop, and a loop ends at the triangles of a pole.
+        let sphere = sphere();
+        let all = Selection::of_edges(edges(&sphere));
+        let out = run(&InsertLoop::default(), &sphere, &all).mesh;
+        assert_near(volume(&out), volume(&sphere));
     }
 }

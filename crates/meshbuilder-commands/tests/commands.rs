@@ -39,6 +39,7 @@ fn count(env: &Env, key: &str) -> usize {
 
 /// PB-05: every undoable command has a case here, and undo and redo give identical documents.
 #[test]
+#[allow(clippy::too_many_lines, reason = "a list")]
 fn undo_and_redo_restore_every_command_exactly() {
     let mut env = Env::new();
     let a = env.run(CREATE, json!({"shape": "box"}));
@@ -50,6 +51,11 @@ fn undo_and_redo_restore_every_command_exactly() {
     let edge = mesh.edges().all[0].map(|v| mesh.vertices()[v as usize].0.to_string());
     let file = env.dir.join("scene.obj");
     env.run(EXPORT_MESH, json!({"path": file}));
+    let listed = env.run(FACES, json!({"id": b["id"]}));
+    let apart = [100, 200].map(|n| listed["faces"][n]["id"].clone());
+    let open = env.run(CREATE, json!({"shape": "box", "position": [6, 0, 0]}));
+    let lid = top(&mut env, &open["id"]);
+    env.run(DELETE_COMPONENTS, json!({"id": open["id"], "faces": [lid]}));
     let cases = [
         (IMPORT_MESH, json!({"path": file})),
         (CREATE, json!({"shape": "cylinder"})),
@@ -101,6 +107,24 @@ fn undo_and_redo_restore_every_command_exactly() {
         ),
         (DUPLICATE, json!({"objects": [a["id"], b["id"]]})),
         (DELETE, json!({"objects": [a["id"]]})),
+        (
+            "meshbuilder.mesh.bevel",
+            json!({"id": a["id"], "edges": [edge], "width": "10 cm", "segments": 3}),
+        ),
+        (
+            "meshbuilder.mesh.bevel_vertices",
+            json!({"id": a["id"], "vertices": edge}),
+        ),
+        (
+            "meshbuilder.mesh.bridge",
+            json!({"id": b["id"], "faces": apart, "segments": 2}),
+        ),
+        ("meshbuilder.mesh.fill", json!({"id": open["id"]})),
+        ("meshbuilder.mesh.slice", json!({"id": a["id"]})),
+        (
+            "meshbuilder.mesh.knife",
+            json!({"id": a["id"], "points": [[-0.5, 0, 0.5], [0.5, 0, 0.5]]}),
+        ),
     ];
     let undoable: Vec<String> = env
         .commands

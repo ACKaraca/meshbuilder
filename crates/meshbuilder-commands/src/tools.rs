@@ -7,6 +7,12 @@ use meshbuilder_model::tools::place::{Move, Rotate, Scale};
 use meshbuilder_model::tools::remove::{Delete, Merge};
 use meshbuilder_model::tools::subdivide::Subdivide;
 
+use meshbuilder_model::tools::bevel::{BevelEdges, BevelVertices};
+use meshbuilder_model::tools::bridge::Bridge;
+use meshbuilder_model::tools::fill::Fill;
+use meshbuilder_model::tools::knife::Knife;
+use meshbuilder_model::tools::slice::Slice;
+
 use crate::Message;
 use crate::tool::Tool;
 
@@ -39,6 +45,13 @@ pub fn tools() -> Vec<Tool> {
         tool!(Move, message_id: "mb-cmd-mesh-move", message_id: "mb-cmd-mesh-move-description"),
         tool!(Rotate, message_id: "mb-cmd-mesh-rotate", message_id: "mb-cmd-mesh-rotate-description"),
         tool!(Scale, message_id: "mb-cmd-mesh-scale", message_id: "mb-cmd-mesh-scale-description"),
+        // Cutting and joining.
+        tool!(BevelEdges, message_id: "mb-cmd-mesh-bevel", message_id: "mb-cmd-mesh-bevel-description"),
+        tool!(BevelVertices, message_id: "mb-cmd-mesh-bevel-vertices", message_id: "mb-cmd-mesh-bevel-vertices-description"),
+        tool!(Bridge, message_id: "mb-cmd-mesh-bridge", message_id: "mb-cmd-mesh-bridge-description"),
+        tool!(Fill, message_id: "mb-cmd-mesh-fill", message_id: "mb-cmd-mesh-fill-description"),
+        tool!(Slice, message_id: "mb-cmd-mesh-slice", message_id: "mb-cmd-mesh-slice-description"),
+        tool!(Knife, message_id: "mb-cmd-mesh-knife", message_id: "mb-cmd-mesh-knife-description"),
     ]
 }
 
@@ -62,6 +75,24 @@ pub fn setting_label(name: &str) -> Option<&'static str> {
         "levels" => Message { message_id: "mb-set-levels" },
         "pivot" => Message { message_id: "mb-set-pivot" },
         "translation" => Message { message_id: "mb-set-translation" },
+        "back" => Message { message_id: "mb-set-back" },
+        "both" => Message { message_id: "mb-set-both" },
+        "clamp" => Message { message_id: "mb-set-clamp" },
+        "face" => Message { message_id: "mb-set-face" },
+        "fan" => Message { message_id: "mb-set-fan" },
+        "fill" => Message { message_id: "mb-set-fill" },
+        "front" => Message { message_id: "mb-set-front" },
+        "grid" => Message { message_id: "mb-set-grid" },
+        "keep" => Message { message_id: "mb-set-keep" },
+        "kind" => Message { message_id: "mb-set-kind" },
+        "normal" => Message { message_id: "mb-set-normal" },
+        "point" => Message { message_id: "mb-set-point" },
+        "points" => Message { message_id: "mb-set-points" },
+        "profile" => Message { message_id: "mb-set-profile" },
+        "segments" => Message { message_id: "mb-set-segments" },
+        "snap" => Message { message_id: "mb-set-snap" },
+        "twist" => Message { message_id: "mb-set-twist" },
+        "width" => Message { message_id: "mb-set-width" },
         _ => return None,
     };
     Some(message.message_id)

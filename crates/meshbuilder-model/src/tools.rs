@@ -5,11 +5,17 @@
 //! its own, and a split puts its new vertices into the neighboring faces as well, so no gap
 //! opens beside it.
 
+pub mod bevel;
+pub mod bridge;
 pub mod extrude;
+pub mod fill;
 pub mod inset;
+pub mod knife;
 pub mod loop_cut;
+pub(crate) mod outline;
 pub mod place;
 pub mod remove;
+pub mod slice;
 pub mod subdivide;
 
 use std::collections::BTreeSet;
@@ -77,6 +83,49 @@ pub(crate) mod testing {
         cube.mesh(1, &LIMITS).unwrap()
     }
 
+    /// A sphere of 1 m around the origin.
+    pub(crate) fn sphere() -> PolyMesh {
+        let sphere = Primitive::Sphere {
+            radius: 1.0,
+            segments: 16,
+            rings: 8,
+        };
+        sphere.mesh(1, &LIMITS).unwrap()
+    }
+
+    /// A flat sheet of `n` by `n` squares of 1 m from the origin, looking up. The face in the
+    /// column `x` and the row `y` is the number `y * n + x`.
+    pub(crate) fn sheet(n: u32) -> PolyMesh {
+        let row = n + 1;
+        let points = (0..row * row).map(|i| [f64::from(i % row), f64::from(i / row), 0.0]);
+        let faces = (0..n * n).map(|i| {
+            let v = i / n * row + i % n;
+            vec![v, v + 1, v + row + 1, v + row]
+        });
+        polygons(&points.collect::<Vec<_>>(), &faces.collect::<Vec<_>>())
+    }
+
+    /// The mesh of these faces.
+    pub(crate) fn polygons(points: &[[f64; 3]], faces: &[Vec<u32>]) -> PolyMesh {
+        let vertices = points.iter().map(|p| (*p).into());
+        let ids = (0..).map(ComponentId);
+        let vertices = ids.clone().zip(vertices).collect();
+        let faces = ids.skip(points.len()).zip(faces.iter().cloned()).collect();
+        PolyMesh::new(vertices, faces, &LIMITS).unwrap()
+    }
+
+    /// The area of a mesh.
+    pub(crate) fn area(mesh: &PolyMesh) -> f64 {
+        let triangles = mesh.faces().iter();
+        let triangles = triangles.flat_map(|(_, c)| mesh.triangulate_face(c));
+        triangles
+            .map(|t| {
+                let p = mesh.corner_positions(&t);
+                (p[1] - p[0]).cross(&(p[2] - p[0])).norm() / 2.0
+            })
+            .sum()
+    }
+
     /// The face of `mesh` whose normal is `direction`.
     pub(crate) fn facing(mesh: &PolyMesh, direction: [f64; 3]) -> ComponentId {
         let direction = Vector3::from(direction);
@@ -130,5 +179,70 @@ pub(crate) mod testing {
             .apply(mesh, picked, 2, &LIMITS)
             .unwrap_err()
             .code()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use super::testing::{LIMITS, cube, edges, sphere};
+    use super::*;
+    use crate::operation::{Changed, Length, Operation};
+
+    /// The operations on what earlier ones left: a closed body stays closed, with two faces at
+    /// every edge that run along it in opposite directions.
+    #[test]
+    fn a_body_stays_closed_through_many_operations() {
+        for seed in 0..60_usize {
+            let mut mesh = if seed % 2 == 0 { cube() } else { sphere() };
+            for (step, seed) in (0..4_u32).map(|step| (step, seed * 31 + 7 * step as usize)) {
+                let all = edges(&mesh);
+                let some = all.iter().copied().skip(seed % 5).step_by(1 + seed % 11);
+                let some = Selection::of_edges(some);
+                let faces = mesh.faces().iter().skip(seed % 6).step_by(1 + seed % 7);
+                let faces = Selection::of_faces(faces.map(|(id, _)| *id));
+                let run = |operation: usize| -> Result<Changed> {
+                    let id = u128::from(step) + 10;
+                    let segments = 1 + step;
+                    match operation {
+                        0 => bevel::BevelEdges {
+                            width: Length(0.05),
+                            segments,
+                            ..Default::default()
+                        }
+                        .apply(&mesh, &some, id, &LIMITS),
+                        1 => bevel::BevelVertices::default().apply(&mesh, &some, id, &LIMITS),
+                        2 => inset::InsetFaces {
+                            distance: Length(0.01),
+                            ..Default::default()
+                        }
+                        .apply(&mesh, &faces, id, &LIMITS),
+                        3 => extrude::ExtrudeFaces::default().apply(&mesh, &faces, id, &LIMITS),
+                        4 => loop_cut::InsertLoop::default().apply(&mesh, &some, id, &LIMITS),
+                        5 => subdivide::Subdivide::default().apply(&mesh, &faces, id, &LIMITS),
+                        _ => slice::Slice {
+                            normal: [0.3, 0.5, 0.8],
+                            keep: slice::Keep::Front,
+                            ..Default::default()
+                        }
+                        .apply(&mesh, &Selection::default(), id, &LIMITS),
+                    }
+                };
+                // A refusal, such as an inset that is too large, leaves the body as it is.
+                let Ok(out) = run((seed / 3) % 7) else {
+                    continue;
+                };
+                mesh = out.mesh;
+                let found = mesh.edges();
+                assert_eq!((found.border, found.non_manifold), (0, 0), "{seed} {step}");
+                let sides: std::collections::HashSet<[u32; 2]> = mesh
+                    .faces()
+                    .iter()
+                    .flat_map(|(_, c)| crate::mesh::sides(c))
+                    .collect();
+                assert_eq!(sides.len(), 2 * found.all.len(), "{seed} {step}");
+            }
+        }
     }
 }
