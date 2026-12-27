@@ -29,8 +29,8 @@ use meshbuilder_model::scene::{self, MeshData, SceneObject};
 use meshbuilder_model::transform::Matrix;
 
 use crate::{
-    ATTRIBUTES_LOST, HIERARCHY_FLATTENED, MODIFIER_SKIPPED, PARAMETERS_DROPPED, TRIANGULATED,
-    add_loss, codes, color,
+    ATTRIBUTES_LOST, HIERARCHY_FLATTENED, MODIFIER_SKIPPED, PARAMETERS_DROPPED, Reason,
+    TRIANGULATED, add_loss, codes, color,
 };
 
 /// The format of a mesh file.
@@ -110,23 +110,16 @@ impl Item {
     }
 }
 
-/// Writes the scene objects `only`, or every one, as a file of `format`. Lengths are meters.
-/// An OBJ file names the MTL file `library`.
-///
-/// # Errors
-/// `mb.io.nothing_to_export` when no wanted object has a mesh, the errors of the model for an
-/// object that cannot be placed and those of the writers.
-pub fn export_mesh(
+/// A loss: the reason, the object with its name and how often.
+type Loss = (Reason, ObjectId, String, usize);
+
+/// The objects `ids` as `format` can hold them, and what it cannot hold.
+fn read(
     snapshot: &Snapshot,
-    only: Option<&[ObjectId]>,
+    ids: Vec<ObjectId>,
     format: Format,
-    library: &str,
     limits: &Limits,
-) -> Result<Export> {
-    let ids = match only {
-        Some(ids) => ids.to_vec(),
-        None => scene::objects(snapshot)?.into_keys().collect(),
-    };
+) -> Result<(Vec<Item>, Vec<Loss>)> {
     let mut items = Vec::new();
     let mut losses = Vec::new();
     for id in ids {
@@ -173,6 +166,27 @@ pub fn export_mesh(
         }
         items.push(item);
     }
+    Ok((items, losses))
+}
+
+/// Writes the scene objects `only`, or every one, as a file of `format`. Lengths are meters.
+/// An OBJ file names the MTL file `library`.
+///
+/// # Errors
+/// `mb.io.nothing_to_export` when no wanted object has a mesh, the errors of the model for an
+/// object that cannot be placed and those of the writers.
+pub fn export_mesh(
+    snapshot: &Snapshot,
+    only: Option<&[ObjectId]>,
+    format: Format,
+    library: &str,
+    limits: &Limits,
+) -> Result<Export> {
+    let ids = match only {
+        Some(ids) => ids.to_vec(),
+        None => scene::objects(snapshot)?.into_keys().collect(),
+    };
+    let (items, losses) = read(snapshot, ids, format, limits)?;
     let triangles = items
         .iter()
         .flat_map(|i| i.mesh.faces())

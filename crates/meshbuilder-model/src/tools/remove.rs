@@ -64,7 +64,8 @@ pub enum MergeAt {
 }
 
 /// Merges the picked vertices into one, which keeps the identifier of the first one in the mesh.
-/// Faces left with fewer than three corners disappear.
+/// Faces left with fewer than three corners disappear, and a face that touches itself falls
+/// apart there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Merge {
@@ -121,7 +122,7 @@ pub(crate) fn join(edit: &mut Edit<'_>, target: impl Fn(u32) -> u32) {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
-    use super::super::testing::{counts, cube, edges, refused, run};
+    use super::super::testing::{counts, cube, edges, polygons, refused, run};
     use super::*;
     use crate::identity::ComponentId;
 
@@ -139,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn merging_an_edge_leaves_triangles_and_a_folded_face_is_refused() {
+    fn merging_an_edge_leaves_triangles_and_a_folded_face_goes() {
         let cube = cube();
         let ids = |list: &[u32]| -> Selection {
             let ids = list.iter().map(|v| cube.vertices()[*v as usize].0);
@@ -155,8 +156,18 @@ mod tests {
         let pyramid = run(&merge, &cube, &ids(&cube.faces()[0].1)).mesh;
         assert_eq!(counts(&pyramid), (5, 5, 0));
         let ring = &cube.faces()[0].1;
-        let across = refused(&merge, &cube, &ids(&[ring[0], ring[2]]));
-        assert_eq!(across, "mb.model.face_degenerate");
+        // Across a face: it folds flat and goes, and its neighbors close over it.
+        let across = run(&merge, &cube, &ids(&[ring[0], ring[2]])).mesh;
+        assert_eq!(counts(&across), (7, 5, 0));
+        // Two corners of a longer face: it falls apart into two.
+        let ngon = (0..6).map(|i| {
+            let (sin, cos) = (std::f64::consts::TAU * f64::from(i) / 6.0).sin_cos();
+            [cos, sin, 0.0]
+        });
+        let ngon = polygons(&ngon.collect::<Vec<_>>(), &[(0..6).collect()]);
+        let ends = Selection::of_vertices([0, 3].map(|v: usize| ngon.vertices()[v].0));
+        let pinched = run(&merge, &ngon, &ends).mesh;
+        assert_eq!(counts(&pinched), (5, 2, 6));
         assert_eq!(refused(&merge, &cube, &ids(&[0])), "mb.model.merge_too_few");
     }
 }

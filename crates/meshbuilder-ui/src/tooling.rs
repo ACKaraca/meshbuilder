@@ -1,7 +1,6 @@
 //! Starting, running and adjusting tools.
 
 use std::path::{Path, absolute};
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arc_app::commands::SELECT_SET;

@@ -8,6 +8,12 @@ use meshbuilder_model::tools::remove::{Delete, Merge};
 use meshbuilder_model::tools::subdivide::Subdivide;
 use meshbuilder_model::tools::uv::{PackUv, ProjectUv, TransformUv, Unwrap};
 
+use meshbuilder_model::tools::bevel::{BevelEdges, BevelVertices};
+use meshbuilder_model::tools::bridge::Bridge;
+use meshbuilder_model::tools::fill::Fill;
+use meshbuilder_model::tools::knife::Knife;
+use meshbuilder_model::tools::slice::Slice;
+
 use crate::Message;
 use crate::tool::Tool;
 
@@ -45,12 +51,20 @@ pub fn tools() -> Vec<Tool> {
         tool!(Unwrap, message_id: "mb-cmd-mesh-unwrap", message_id: "mb-cmd-mesh-unwrap-description"),
         tool!(TransformUv, message_id: "mb-cmd-mesh-transform-uv", message_id: "mb-cmd-mesh-transform-uv-description"),
         tool!(PackUv, message_id: "mb-cmd-mesh-pack-uv", message_id: "mb-cmd-mesh-pack-uv-description"),
+        // Cutting and joining.
+        tool!(BevelEdges, message_id: "mb-cmd-mesh-bevel", message_id: "mb-cmd-mesh-bevel-description"),
+        tool!(BevelVertices, message_id: "mb-cmd-mesh-bevel-vertices", message_id: "mb-cmd-mesh-bevel-vertices-description"),
+        tool!(Bridge, message_id: "mb-cmd-mesh-bridge", message_id: "mb-cmd-mesh-bridge-description"),
+        tool!(Fill, message_id: "mb-cmd-mesh-fill", message_id: "mb-cmd-mesh-fill-description"),
+        tool!(Slice, message_id: "mb-cmd-mesh-slice", message_id: "mb-cmd-mesh-slice-description"),
+        tool!(Knife, message_id: "mb-cmd-mesh-knife", message_id: "mb-cmd-mesh-knife-description"),
     ]
 }
 
 /// The message identifier of the name of a setting or of one of its choices.
 #[must_use]
 #[rustfmt::skip]
+#[allow(clippy::too_many_lines, reason = "a list")]
 pub fn setting_label(name: &str) -> Option<&'static str> {
     let message = match name {
         "angle" => Message { message_id: "mb-set-angle" },
@@ -138,6 +152,18 @@ pub fn setting_label(name: &str) -> Option<&'static str> {
         "from" => Message { message_id: "mb-set-from" },
         "to" => Message { message_id: "mb-set-to" },
         "keep_volume" => Message { message_id: "mb-set-keep-volume" },
+        "back" => Message { message_id: "mb-set-back" },
+        "both" => Message { message_id: "mb-set-both" },
+        "clamp" => Message { message_id: "mb-set-clamp" },
+        "face" => Message { message_id: "mb-set-face" },
+        "fan" => Message { message_id: "mb-set-fan" },
+        "fill" => Message { message_id: "mb-set-fill" },
+        "front" => Message { message_id: "mb-set-front" },
+        "grid" => Message { message_id: "mb-set-grid" },
+        "keep" => Message { message_id: "mb-set-keep" },
+        "point" => Message { message_id: "mb-set-point" },
+        "snap" => Message { message_id: "mb-set-snap" },
+        "twist" => Message { message_id: "mb-set-twist" },
         _ => return None,
     };
     Some(message.message_id)

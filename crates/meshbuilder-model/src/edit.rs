@@ -230,27 +230,35 @@ impl<'a> Edit<'a> {
         self.mark(edge, [middle, b]);
     }
 
-    /// The changed mesh. Repeated corners in a row become one, faces left with fewer than three
-    /// disappear, and so do the vertices that lost their last face.
+    /// The changed mesh. Repeated corners in a row become one, a face that touches itself at a
+    /// vertex falls apart there, faces left with fewer than three corners disappear, and so do
+    /// the vertices that lost their last face.
     ///
     /// # Errors
-    /// `mb.model.mesh_empty` when no face would stay, `mb.model.face_degenerate` for a face that
-    /// touches itself, and the errors of [`PolyMesh::new`].
-    pub fn finish(self, limits: &Limits) -> Result<PolyMesh> {
+    /// `mb.model.mesh_empty` when no face would stay, `mb.model.ids_exhausted`, and the errors of
+    /// [`PolyMesh::new`].
+    pub fn finish(mut self, limits: &Limits) -> Result<PolyMesh> {
         let mut faces = Vec::with_capacity(self.faces.len() + self.added.len());
-        for (id, mut ring) in self.faces.into_iter().flatten().chain(self.added) {
-            ring.dedup();
-            if ring.len() > 1 && ring.first() == ring.last() {
-                ring.pop();
-            }
-            if ring.len() < 3 {
+        let source = self.faces.into_iter().enumerate();
+        let source = source.filter_map(|(index, face)| Some((Some(index), face?)));
+        let added = self.added.into_iter().map(|face| (None, face));
+        for (index, (id, ring)) in source.chain(added) {
+            let mut parts = simple_parts(ring).into_iter();
+            // The largest part is the face.
+            let Some(first) = parts.next() else {
                 continue;
+            };
+            faces.push((id, first));
+            let parent = index.or_else(|| self.parents.get(&id).copied());
+            for (ordinal, part) in (0..).zip(parts) {
+                let part_id = self
+                    .ids
+                    .derive(self.operation, Inputs::Ordered(&[id]), ordinal)?;
+                if let Some(parent) = parent {
+                    self.parents.insert(part_id, parent);
+                }
+                faces.push((part_id, part));
             }
-            let distinct: HashSet<u32> = ring.iter().copied().collect();
-            if distinct.len() < ring.len() {
-                return Err(Error::new(codes::FACE_DEGENERATE).with_arg("face", id.to_string()));
-            }
-            faces.push((id, ring));
         }
         if faces.is_empty() {
             return Err(Error::new(codes::MESH_EMPTY));
@@ -314,6 +322,31 @@ impl<'a> Edit<'a> {
         }
         Ok(PolyMesh::new(kept, faces, limits)?.with_attributes(attributes))
     }
+}
+
+/// The parts of `ring` between repeated corners, the largest first, less those with fewer than
+/// three corners.
+fn simple_parts(ring: Vec<u32>) -> Vec<Vec<u32>> {
+    let distinct: HashSet<u32> = ring.iter().copied().collect();
+    if distinct.len() == ring.len() {
+        return if ring.len() < 3 {
+            Vec::new()
+        } else {
+            vec![ring]
+        };
+    }
+    let mut parts = Vec::new();
+    let mut path: Vec<u32> = Vec::with_capacity(ring.len());
+    for v in ring {
+        if let Some(first) = path.iter().position(|x| *x == v) {
+            parts.push(path.split_off(first));
+        }
+        path.push(v);
+    }
+    parts.push(path);
+    parts.retain(|part| part.len() > 2);
+    parts.sort_by_key(|part| std::cmp::Reverse(part.len()));
+    parts
 }
 
 /// The texture coordinates of `points`, the corners of a face made from the face of `source` with

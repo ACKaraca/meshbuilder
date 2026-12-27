@@ -1,21 +1,22 @@
 //! Extruding faces.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use arc_base::math::Vector3;
 use arc_base::{Limits, Result, Tolerance};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::outline::{Parts, offset};
 use super::{check_length, degenerate, faces_or_all, normal};
-use crate::edit::Edit;
+use crate::edit::{Edit, Links};
 use crate::identity::Inputs;
 use crate::mesh::{PolyMesh, sides};
 use crate::operation::{Changed, Drag, Length, Operation, Selection, Takes};
 
 /// Moves faces along their normals and closes the gap with one quadrilateral per side.
 /// Neighboring faces move as one region: a vertex between faces of different directions goes to
-/// where the moved planes meet.
+/// where the moved planes meet. A sheet with nothing beside it becomes a closed body.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ExtrudeFaces {
@@ -50,104 +51,141 @@ impl Operation for ExtrudeFaces {
         let distance = self.distance.0;
         check_length(distance)?;
         let selected = faces_or_all(mesh, picked);
+        let parts = Parts::of(mesh, &selected, |_| self.individual);
+        let sheets = sheets(mesh, &selected, &parts);
         let mut edit = Edit::new(mesh, operation);
-        let regions: Vec<Vec<usize>> = if self.individual {
-            selected.iter().map(|f| vec![*f]).collect()
-        } else {
-            vec![selected.iter().copied().collect()]
-        };
         // A vertex stays when something that does not move holds on to it.
         let mut held: HashSet<u32> = HashSet::new();
         for (index, (_, corners)) in mesh.faces().iter().enumerate() {
-            if self.individual || !selected.contains(&index) {
+            if !selected.contains(&index) || is_sheet(&sheets, &parts, index) {
                 held.extend(corners);
             }
         }
-        for region in regions {
-            extrude(&mut edit, &region, distance, &held)?;
+        let after = place(&mut edit, &selected, &parts, held, distance)?;
+        for index in &selected {
+            let Some((id, corners)) = mesh.faces().get(*index) else {
+                continue;
+            };
+            let sheet = is_sheet(&sheets, &parts, *index);
+            // A sheet pushed back turns over, so that the body still looks out.
+            let wound = |mut ring: Vec<u32>| {
+                if sheet && distance < 0.0 {
+                    ring.reverse();
+                }
+                ring
+            };
+            let after = |v: u32| {
+                let part = parts.corner.get(&(*index, v)).copied().unwrap_or(*index);
+                after.get(&(v, part)).copied().unwrap_or(v)
+            };
+            for [a, b] in sides(corners) {
+                if !parts.inner.contains(&[a, b]) {
+                    let from = [*id, edit.vertex_id(a), edit.vertex_id(b)];
+                    let wall = wound(vec![a, b, after(b), after(a)]);
+                    edit.face(Some(*index), Inputs::Ordered(&from), 0, wall)?;
+                }
+                edit.mark([a, b], [after(a), after(b)]);
+            }
+            if sheet {
+                let mut back = corners.clone();
+                back.reverse();
+                edit.face(Some(*index), Inputs::Ordered(&[*id]), 0, wound(back))?;
+            }
+            let ring = corners.iter().map(|v| after(*v)).collect();
+            edit.set_corners(*index, wound(ring));
         }
-        let picked = Selection::of_faces(
-            selected
-                .iter()
-                .filter_map(|f| mesh.faces().get(*f).map(|(id, _)| *id)),
-        );
+        let faces = selected.iter().filter_map(|f| mesh.faces().get(*f));
+        let picked = Selection::of_faces(faces.map(|(id, _)| *id));
         Ok(Changed::new(edit.finish(limits)?, picked))
     }
 }
 
-fn extrude(
+/// The regions that end only at borders of the mesh. Closed ones are not among them.
+fn sheets(mesh: &PolyMesh, faces: &BTreeSet<usize>, parts: &Parts) -> BTreeSet<usize> {
+    let links = Links::of(mesh);
+    let (mut open, mut joined) = (BTreeSet::new(), BTreeSet::new());
+    for face in faces {
+        let Some((_, corners)) = mesh.faces().get(*face) else {
+            continue;
+        };
+        for side in sides(corners).filter(|side| !parts.inner.contains(side)) {
+            let to = if links.at_edge(side).len() == 1 {
+                &mut open
+            } else {
+                &mut joined
+            };
+            to.extend(parts.region.get(face));
+        }
+    }
+    &open - &joined
+}
+
+fn is_sheet(sheets: &BTreeSet<usize>, parts: &Parts, face: usize) -> bool {
+    parts.region.get(&face).is_some_and(|r| sheets.contains(r))
+}
+
+/// Moves the vertices of the `selected` faces: in place where nothing is left behind, otherwise
+/// as copies, which are returned by the vertex and the part of the faces around it.
+fn place(
     edit: &mut Edit<'_>,
-    region: &[usize],
+    selected: &BTreeSet<usize>,
+    parts: &Parts,
+    mut held: HashSet<u32>,
     distance: f64,
-    held: &HashSet<u32>,
-) -> Result<()> {
+) -> Result<HashMap<(u32, usize), u32>> {
     let mesh = edit.source();
-    let faces = || {
-        region
-            .iter()
-            .filter_map(|f| Some((*f, mesh.faces().get(*f)?)))
-    };
-    // Per vertex of the region: the sum of its face normals, their number and one of the faces.
-    let mut moving: BTreeMap<u32, (Vector3, f64, _)> = BTreeMap::new();
-    let mut inner: HashSet<[u32; 2]> = HashSet::new();
-    for (_, face) in faces() {
+    // Per vertex and part: the normals of its faces, one per corner.
+    let mut moving: BTreeMap<(u32, usize), Vec<Vector3>> = BTreeMap::new();
+    for index in selected {
+        let Some(face) = mesh.faces().get(*index) else {
+            continue;
+        };
         let direction = normal(mesh, face)?;
         for v in &face.1 {
-            let entry = moving.entry(*v).or_insert((Vector3::zeros(), 0.0, face.0));
-            entry.0 += direction;
-            entry.1 += 1.0;
+            let part = parts.corner.get(&(*index, *v)).copied().unwrap_or(*index);
+            moving.entry((*v, part)).or_default().push(direction);
         }
-        inner.extend(sides(&face.1));
+        for side in sides(&face.1).filter(|side| !parts.inner.contains(side)) {
+            held.extend(side);
+        }
     }
-    let border = |[a, b]: [u32; 2]| !inner.contains(&[b, a]);
-    let on_border: HashSet<u32> = inner
-        .iter()
-        .filter(|s| border(**s))
-        .flatten()
-        .copied()
-        .collect();
-    let mut after: HashMap<u32, u32> = HashMap::new();
-    for (v, (sum, count, face)) in moving {
-        // With unit normals n, this offset o has o · n = distance on average over the faces.
-        let square = sum.norm_squared();
-        if square <= Tolerance::DEFAULT.linear {
+    let mut last = None;
+    for (v, _) in moving.keys() {
+        // Two parts that meet at a vertex come apart there.
+        if last == Some(*v) {
+            held.insert(*v);
+        }
+        last = Some(*v);
+    }
+    let mut after = HashMap::new();
+    for ((v, part), normals) in moving {
+        let way = offset(&normals);
+        let face = mesh.faces().get(part).map(|(id, _)| *id);
+        let face = face.unwrap_or(crate::identity::ComponentId(0));
+        if way.norm() <= Tolerance::DEFAULT.linear {
             return Err(degenerate(face));
         }
-        let target = edit.position(v) + sum * (distance * count / square);
-        if held.contains(&v) || on_border.contains(&v) {
-            // Without a neighbor in the region the face tells its copies of a vertex apart.
+        let target = edit.position(v) + way * distance;
+        if held.contains(&v) {
             let from = [edit.vertex_id(v), face];
-            let from = if region.len() == 1 {
-                &from[..]
-            } else {
-                &from[..1]
-            };
-            after.insert(v, edit.vertex(Inputs::Ordered(from), 0, target)?);
+            let copy = edit.vertex(Inputs::Ordered(&from), 0, target)?;
+            after.insert((v, part), copy);
         } else {
             edit.set_position(v, target);
         }
     }
-    let after = |v: u32| after.get(&v).copied().unwrap_or(v);
-    for (index, (id, corners)) in faces() {
-        for [a, b] in sides(corners).filter(|side| border(*side)) {
-            let from = [*id, edit.vertex_id(a), edit.vertex_id(b)];
-            let wall = vec![a, b, after(b), after(a)];
-            edit.face(Some(index), Inputs::Ordered(&from), 0, wall)?;
-        }
-        for [a, b] in sides(corners) {
-            edit.mark([a, b], [after(a), after(b)]);
-        }
-        edit.set_corners(index, corners.iter().map(|v| after(*v)).collect());
-    }
-    Ok(())
+    Ok(after)
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
-    use super::super::testing::{assert_near, cube, facing, refused, run, volume};
+    use super::super::testing::{
+        assert_near, counts, cube, facing, polygons, refused, run, sheet, sphere, volume,
+    };
     use super::*;
+    use crate::identity::ComponentId;
 
     fn by(distance: f64) -> ExtrudeFaces {
         ExtrudeFaces {
@@ -203,6 +241,56 @@ mod tests {
         };
         let out = run(&alone, &cube, &Selection::default()).mesh;
         assert_eq!((out.vertices().len(), out.faces().len()), (8 + 24, 6 + 24));
+    }
+
+    #[test]
+    fn a_sheet_becomes_a_body_that_looks_out_whichever_way_it_goes() {
+        for distance in [0.5, -0.5] {
+            for (n, vertices, faces) in [(1, 8, 6), (3, 32, 18 + 12)] {
+                let out = run(&by(distance), &sheet(n), &Selection::default()).mesh;
+                assert_eq!(counts(&out), (vertices, faces, 0));
+                assert_near(volume(&out), f64::from(n * n) * 0.5);
+            }
+        }
+        // An L: concave, one face.
+        let ell = [[0, 0], [2, 0], [2, 1], [1, 1], [1, 2], [0, 2]];
+        let ell = ell.map(|[x, y]| [f64::from(x), f64::from(y), 0.0]);
+        let ell = polygons(&ell, &[(0..6).collect()]);
+        assert_near(
+            volume(&run(&by(1.0), &ell, &Selection::default()).mesh),
+            3.0,
+        );
+    }
+
+    #[test]
+    fn regions_with_a_hole_and_regions_that_touch_at_a_vertex_stay_closed() {
+        let slab = run(&by(1.0), &sheet(3), &Selection::default());
+        let face = |n: usize| slab.mesh.faces()[n].0;
+        let ring = Selection::of_faces((0..9).filter(|n| *n != 4).map(face));
+        let out = run(&by(1.0), &slab.mesh, &ring).mesh;
+        assert_near(volume(&out), 9.0 + 8.0);
+        assert_eq!(out.faces().len(), slab.mesh.faces().len() + 12 + 4);
+        let checkers: Vec<ComponentId> = (0..9).step_by(2).map(face).collect();
+        let out = run(&by(1.0), &slab.mesh, &Selection::of_faces(checkers)).mesh;
+        assert_near(volume(&out), 9.0 + 5.0);
+    }
+
+    #[test]
+    fn the_number_of_faces_at_a_vertex_does_not_tilt_the_planes() {
+        let cube = cube();
+        let top = facing(&cube, [0.0, 0.0, 1.0]);
+        let split = crate::tools::subdivide::Subdivide::default();
+        let split = run(&split, &cube, &Selection::of_faces([top])).mesh;
+        assert_near(
+            volume(&run(&by(1.0), &split, &Selection::default()).mesh),
+            64.0,
+        );
+        let sphere = sphere();
+        let grown = run(&by(0.1), &sphere, &Selection::default()).mesh;
+        assert_eq!(counts(&grown), counts(&sphere));
+        let growth = volume(&grown) / volume(&sphere);
+        // The faces lie a little nearer to the center than the vertices.
+        assert!((1.331..1.36).contains(&growth), "{growth}");
     }
 
     #[test]

@@ -125,7 +125,7 @@ impl Window {
         self.frame(Vec::new());
     }
 
-    fn mesh(&self) -> meshbuilder_model::PolyMesh {
+    fn mesh(&self) -> std::sync::Arc<meshbuilder_model::PolyMesh> {
         let tab = self.app.active().unwrap();
         let snapshot = self.app.tab(tab).unwrap().document().snapshot();
         let mut objects = snapshot

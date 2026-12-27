@@ -14,9 +14,11 @@ use meshbuilder_commands::combine::{BOOLEAN, JOIN, SEPARATE};
 use meshbuilder_commands::mesh::{
     DELETE_COMPONENTS, EXTRUDE, FACES, INSET, LOOP, MERGE, MOVE, ROTATE, SCALE, SUBDIVIDE,
 };
-use meshbuilder_commands::modifier::{ADD, APPLY, COPY, ENABLE, REMOVE, REORDER, SET};
+use meshbuilder_commands::modifier::{
+    ADD, APPLY, COPY, ENABLE, REMOVE, REORDER, SET as SET_MODIFIER,
+};
 use meshbuilder_commands::object::{
-    CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, PARENT, ROTATE_OBJECTS, SCALE_OBJECTS,
+    CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, PARENT, ROTATE_OBJECTS, SCALE_OBJECTS, SET,
     SET_FIELD, TRANSFORM,
 };
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
@@ -55,21 +57,26 @@ fn undo_and_redo_restore_every_command_exactly() {
     let file = env.dir.join("scene.obj");
     env.run(EXPORT_MESH, json!({"path": file}));
     // A mesh with texture coordinates to move and pack.
-    let c = env.run(CREATE, json!({"shape": "box", "position": [9, 0, 0]}));
+    let d = env.run(CREATE, json!({"shape": "box", "position": [9, 0, 0]}));
     env.run(
         "meshbuilder.mesh.project_uv",
-        json!({"id": c["id"], "scale": 0.5}),
+        json!({"id": d["id"], "scale": 0.5}),
     );
     // A shared mesh with modifiers, and a body that overlaps it.
     let c = env.run(CREATE, json!({"shape": "box", "position": [0.5, 0.5, 0.5]}));
     env.run(INSTANCE, json!({"id": c["id"], "offset": [9, 0, 0]}));
     env.run(ADD, json!({"id": c["id"], "kind": "twist"}));
     env.run(ADD, json!({"id": c["id"], "kind": "triangulate"}));
+    let listed = env.run(FACES, json!({"id": b["id"]}));
+    let apart = [100, 200].map(|n| listed["faces"][n]["id"].clone());
+    let open = env.run(CREATE, json!({"shape": "box", "position": [6, 0, 0]}));
+    let lid = top(&mut env, &open["id"]);
+    env.run(DELETE_COMPONENTS, json!({"id": open["id"], "faces": [lid]}));
     let cases = [
-        ("meshbuilder.mesh.project_uv", json!({"id": c["id"]})),
-        ("meshbuilder.mesh.unwrap", json!({"id": c["id"]})),
-        ("meshbuilder.mesh.transform_uv", json!({"id": c["id"]})),
-        ("meshbuilder.mesh.pack_uv", json!({"id": c["id"]})),
+        ("meshbuilder.mesh.project_uv", json!({"id": d["id"]})),
+        ("meshbuilder.mesh.unwrap", json!({"id": d["id"]})),
+        ("meshbuilder.mesh.transform_uv", json!({"id": d["id"]})),
+        ("meshbuilder.mesh.pack_uv", json!({"id": d["id"]})),
         (IMPORT_MESH, json!({"path": file})),
         (CREATE, json!({"shape": "cylinder"})),
         (SET, json!({"id": a["id"], "settings": {"width": "3 m"}})),
@@ -123,7 +130,7 @@ fn undo_and_redo_restore_every_command_exactly() {
         (DELETE, json!({"objects": [a["id"]]})),
         (ADD, json!({"id": a["id"], "kind": "array"})),
         (
-            SET,
+            SET_MODIFIER,
             json!({"id": c["id"], "index": 0, "settings": {"angle": 1}}),
         ),
         (REMOVE, json!({"id": c["id"], "index": 0})),
@@ -134,6 +141,24 @@ fn undo_and_redo_restore_every_command_exactly() {
         (BOOLEAN, json!({"id": c["id"], "objects": [a["id"]]})),
         (JOIN, json!({"id": c["id"], "objects": [a["id"]]})),
         (SEPARATE, json!({"id": a["id"], "faces": [face]})),
+        (
+            "meshbuilder.mesh.bevel",
+            json!({"id": a["id"], "edges": [edge], "width": "10 cm", "segments": 3}),
+        ),
+        (
+            "meshbuilder.mesh.bevel_vertices",
+            json!({"id": a["id"], "vertices": edge}),
+        ),
+        (
+            "meshbuilder.mesh.bridge",
+            json!({"id": b["id"], "faces": apart, "segments": 2}),
+        ),
+        ("meshbuilder.mesh.fill", json!({"id": open["id"]})),
+        ("meshbuilder.mesh.slice", json!({"id": a["id"]})),
+        (
+            "meshbuilder.mesh.knife",
+            json!({"id": a["id"], "points": [[-0.5, 0, 0.5], [0.5, 0, 0.5]]}),
+        ),
     ];
     let undoable: Vec<String> = env
         .commands
