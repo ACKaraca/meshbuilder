@@ -10,6 +10,8 @@ use arc_base::{Limits, ObjectId};
 use arc_command::UndoBehavior;
 use arc_doc::compare;
 use common::{Env, id};
+use meshbuilder_commands::animation;
+use meshbuilder_commands::material as material_commands;
 use meshbuilder_commands::mesh::{
     DELETE_COMPONENTS, EXTRUDE, FACES, INSET, LOOP, MERGE, MOVE, ROTATE, SCALE, SUBDIVIDE,
 };
@@ -17,6 +19,7 @@ use meshbuilder_commands::object::{
     CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, PARENT, ROTATE_OBJECTS, SCALE_OBJECTS, SET,
     SET_FIELD, TRANSFORM,
 };
+use meshbuilder_commands::scene as scene_commands;
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::material;
 use meshbuilder_model::scene::{self, MATERIAL, MESH, OBJECT, SceneObject};
@@ -40,6 +43,7 @@ fn count(env: &Env, key: &str) -> usize {
 
 /// PB-05: every undoable command has a case here, and undo and redo give identical documents.
 #[test]
+#[allow(clippy::too_many_lines, reason = "a list")]
 fn undo_and_redo_restore_every_command_exactly() {
     let mut env = Env::new();
     let a = env.run(CREATE, json!({"shape": "box"}));
@@ -57,7 +61,84 @@ fn undo_and_redo_restore_every_command_exactly() {
         "meshbuilder.mesh.project_uv",
         json!({"id": c["id"], "scale": 0.5}),
     );
+    // A material in use, a camera, and an object with keys.
+    let red = env.run(material_commands::CREATE, json!({"name": "Red"}));
+    env.run(
+        material_commands::ASSIGN,
+        json!({"material": red["id"], "objects": [c["id"]]}),
+    );
+    let camera = env.run(scene_commands::CREATE_CAMERA, json!({}));
+    for frame in [1, 20] {
+        env.run(
+            animation::SET_KEY,
+            json!({"objects": [c["id"]], "frame": frame}),
+        );
+    }
     let cases = [
+        (
+            material_commands::CREATE,
+            json!({"settings": {"opacity": 0.5}}),
+        ),
+        (
+            material_commands::SET,
+            json!({"id": red["id"], "settings": {"color": [1, 0, 0]}}),
+        ),
+        (
+            material_commands::RENAME,
+            json!({"id": red["id"], "name": "Blue"}),
+        ),
+        (material_commands::DUPLICATE, json!({"id": red["id"]})),
+        (material_commands::DELETE, json!({"id": red["id"]})),
+        (
+            material_commands::ASSIGN,
+            json!({"material": red["id"], "id": a["id"], "faces": [face]}),
+        ),
+        (
+            scene_commands::CREATE_CAMERA,
+            json!({"target": [1, 1, 1], "settings": {"kind": "parallel"}}),
+        ),
+        (
+            scene_commands::SET_CAMERA,
+            json!({"id": camera["id"], "settings": {"fov": "20 deg"}, "target": [1, 0, 0]}),
+        ),
+        (
+            scene_commands::SET_SCENE,
+            json!({"settings": {"end": 50, "width": 640}}),
+        ),
+        (scene_commands::CREATE_EMPTY, json!({"position": [1, 0, 0]})),
+        (
+            scene_commands::GROUP,
+            json!({"objects": [a["id"], c["id"]]}),
+        ),
+        (
+            animation::SET_KEY,
+            json!({"objects": [a["id"], c["id"]], "frame": 10}),
+        ),
+        (
+            animation::KEY_VALUE,
+            json!({"id": c["id"], "channel": "rotation_z", "frame": 20, "value": "720 deg"}),
+        ),
+        (
+            animation::MOVE_KEYS,
+            json!({"objects": [c["id"]], "frames": [20], "by": 5, "copy": true}),
+        ),
+        (
+            animation::DELETE_KEYS,
+            json!({"objects": [c["id"]], "channels": ["scale"]}),
+        ),
+        (animation::CLEAR, json!({"objects": [c["id"]]})),
+        (
+            animation::SET_INTERPOLATION,
+            json!({"objects": [c["id"]], "interpolation": "linear", "extrapolation": "repeat"}),
+        ),
+        (
+            animation::ORBIT,
+            json!({"id": camera["id"], "start": 1, "end": 5}),
+        ),
+        (
+            animation::FOLLOW_PATH,
+            json!({"id": c["id"], "path": [[0, 0, 0], [1, 0, 0]], "start": 1, "end": 5}),
+        ),
         ("meshbuilder.mesh.project_uv", json!({"id": c["id"]})),
         ("meshbuilder.mesh.unwrap", json!({"id": c["id"]})),
         ("meshbuilder.mesh.transform_uv", json!({"id": c["id"]})),

@@ -25,3 +25,4 @@ mb-model-wrong-type = The command does not work on an object of this type.
 mb-model-setting-range = The value of { $field } is outside its range.
 mb-model-settings-invalid = The stored settings cannot be read.
 mb-model-uv-missing = Unwrap or project texture coordinates first.
+mb-model-no-camera = Pick a camera first.

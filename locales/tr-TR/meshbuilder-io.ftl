@@ -18,3 +18,4 @@ mb-io-attributes-dropped = { $name } nesnesinde köşe renkleri veya dokular gib
 mb-io-import-mesh = Mesh içe aktar
 mb-io-import-mesh-description = OBJ, STL, PLY ya da glTF dosyasından nesneler oluşturur ve değişen ya da alınmayanları bildirir.
 mb-io-attributes-not-written = { $name } nesnesinin malzemeleri ve doku koordinatları bu biçimde saklanamıyor.
+mb-io-animation-not-written = { $name } nesnesinin { $count } animasyon kanalı dosyaya yazılamadı.

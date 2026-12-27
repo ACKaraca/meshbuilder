@@ -1,8 +1,8 @@
 //! Scene objects into mesh files.
 //!
 //! OBJ keeps the polygons, the texture coordinates and the materials, the latter in an MTL file
-//! beside it. glTF keeps the hierarchy, the placements, normals, texture coordinates and
-//! materials in one GLB file. STL and PLY hold the triangles in document coordinates.
+//! beside it. glTF keeps the hierarchy, the placements, normals, texture coordinates, materials,
+//! cameras and the animation in one GLB file. STL and PLY hold the triangles in document coordinates.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -17,18 +17,21 @@ use arc_base::{Error, Limits, ObjectId, Result};
 use arc_doc::Snapshot;
 use arc_io_common::loss::{Direction, LossHeader, LossSummary};
 use arc_io_mesh::{
-    AlphaMode, Encoding, LossReport, Material as FileMaterial, MeshGroup, MeshPart, MeshScene,
-    Node, Preserved, Transform, WriteOptions, gltf, ply, stl,
+    AlphaMode, Camera as FileCamera, Encoding, LossReport, Material as FileMaterial, MeshGroup,
+    MeshPart, MeshScene, Node, Preserved, Projection, Transform, WriteOptions, gltf, ply, stl,
 };
 use arc_mesh::{AttributeKey, Channel, TriMeshBuilder};
 use meshbuilder_model::PolyMesh;
+use meshbuilder_model::animation::{Animation, Channel as Moving, is_animated, placement_at};
+use meshbuilder_model::camera::{Camera, CameraKind};
 use meshbuilder_model::edit::corner_normals;
-use meshbuilder_model::material::{Material, Surface, materials};
+use meshbuilder_model::material::{Material, SceneSettings, Surface, materials};
 use meshbuilder_model::scene::{self, MeshData, SceneObject};
-use meshbuilder_model::transform::Matrix;
+use meshbuilder_model::transform::{Matrix, Placement};
 
 use crate::{
-    ATTRIBUTES_LOST, HIERARCHY_FLATTENED, PARAMETERS_DROPPED, TRIANGULATED, add_loss, codes, color,
+    ANIMATION_LOST, ATTRIBUTES_LOST, HIERARCHY_FLATTENED, PARAMETERS_DROPPED, TRIANGULATED,
+    add_loss, codes, color,
 };
 
 /// The format of a mesh file.
@@ -131,8 +134,12 @@ pub fn export_mesh(
     };
     let mut items = Vec::new();
     let mut losses = Vec::new();
+    let mut cameras = Vec::new();
     for id in ids {
         let object = SceneObject::of(snapshot, id)?;
+        if format == Format::Glb && object.camera.is_some() {
+            cameras.push(id);
+        }
         let Some(mesh_id) = object.mesh else {
             continue;
         };
@@ -160,10 +167,8 @@ pub fn export_mesh(
             losses.push((TRIANGULATED, id, name.clone(), polygons.count()));
         }
         if matches!(format, Format::Stl | Format::Ply) {
-            let faces = 0..item.mesh.faces().len();
-            let kept = faces
-                .into_iter()
-                .any(|f| item.material(f).is_some() || item.uv(f).is_some());
+            let mut faces = 0..item.mesh.faces().len();
+            let kept = faces.any(|f| item.material(f).is_some() || item.uv(f).is_some());
             losses.push((ATTRIBUTES_LOST, id, name, usize::from(kept)));
         }
         items.push(item);
@@ -209,8 +214,9 @@ pub fn export_mesh(
             };
             (written.bytes, written.report)
         }
-        Format::Glb => glb(snapshot, &items, &materials, limits)?,
+        Format::Glb => glb(snapshot, &items, &cameras, &materials, limits)?,
     };
+    losses.extend(still(snapshot, format)?);
     for (reason, id, name, count) in losses {
         add_loss(&mut report, reason, id, &name, count);
     }
@@ -221,6 +227,24 @@ pub fn export_mesh(
         triangles,
         report,
     })
+}
+
+/// The animated values a file of `format` has no place for, of every object: one also moves with
+/// those above it.
+fn still(
+    snapshot: &Snapshot,
+    format: Format,
+) -> Result<Vec<(crate::Reason, ObjectId, String, usize)>> {
+    let mut lost = Vec::new();
+    for id in scene::objects(snapshot)?.into_keys() {
+        let object = SceneObject::of(snapshot, id)?;
+        let animation = Animation::of(&object)?;
+        let channels = animation.tracks.keys().filter(|channel| {
+            format != Format::Glb || matches!(channel, Moving::Hidden | Moving::Fov)
+        });
+        lost.push((ANIMATION_LOST, id, object.name, channels.count()));
+    }
+    Ok(lost)
 }
 
 /// A PLY file holds one mesh: the parts of `scene` become one.
@@ -471,14 +495,208 @@ fn primitives(
         .collect()
 }
 
-/// The GLB file of `items`, with a node for each of them and for each object above them.
-fn glb(
-    snapshot: &Snapshot,
+/// The parts of a node for the placement `p` of an object: translation, rotation as a quaternion
+/// and scale. The rotation is the one about X, then Y, then Z of the document.
+fn node_parts(p: &Placement) -> ([f64; 3], [f64; 4], [f64; 3]) {
+    let half = p.rotation * 0.5;
+    let ((sx, cx), (sy, cy), (sz, cz)) = (half.x.sin_cos(), half.y.sin_cos(), half.z.sin_cos());
+    let axis = up_y(Vector3::new(
+        cz * cy * sx - sz * sy * cx,
+        cz * sy * cx + sz * cy * sx,
+        sz * cy * cx - cz * sy * sx,
+    ));
+    let w = cz * cy * cx + sz * sy * sx;
+    // The turn between the two systems swaps Y and Z; a factor has no sign to turn over.
+    let scale = [p.scale.x, p.scale.z, p.scale.y];
+    let translation = up_y(p.translation.coords);
+    (translation.into(), [axis.x, axis.y, axis.z, w], scale)
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "glTF holds single precision"
+)]
+fn singles<const N: usize>(values: [f64; N]) -> [f32; N] {
+    values.map(|v| v as f32)
+}
+
+/// The camera `own` of an object for pictures of the shape `aspect`, width over height.
+fn file_camera(name: &str, own: &Camera, aspect: f64) -> FileCamera {
+    let [fov, high, wide, near, far, aspect] = singles([
+        own.fov.0,
+        own.height.0 / 2.0,
+        own.height.0 / 2.0 * aspect,
+        own.near.0,
+        own.far.0,
+        aspect,
+    ]);
+    FileCamera {
+        name: name.to_owned(),
+        projection: match own.kind {
+            CameraKind::Perspective => Projection::Perspective {
+                yfov: fov,
+                aspect_ratio: Some(aspect),
+                znear: near,
+                zfar: Some(far),
+            },
+            CameraKind::Parallel => Projection::Orthographic {
+                xmag: wide,
+                ymag: high,
+                znear: near,
+                zfar: far,
+            },
+        },
+        preserved: Preserved::default(),
+    }
+}
+
+/// The most frames of an animation in a file, and the most values of all its channels.
+const MAX_FRAMES: usize = 100_000;
+const MAX_VALUES: usize = 50_000_000;
+
+/// The numbers an animation refers to, behind those of the meshes in the file.
+struct Numbers {
+    data: Vec<u8>,
+    start: usize,
+    views: Vec<serde_json::Value>,
+    accessors: Vec<serde_json::Value>,
+    first: (usize, usize),
+}
+
+impl Numbers {
+    /// Adds `values` as elements of the glTF type `kind`; the index of their accessor.
+    fn add<const N: usize>(&mut self, kind: &str, values: &[[f32; N]]) -> usize {
+        let offset = self.start.saturating_add(self.data.len());
+        let part = |i: usize| values.iter().filter_map(move |v| v.get(i)).copied();
+        let low: Vec<f32> = (0..N).map(|i| part(i).fold(f32::MAX, f32::min)).collect();
+        let high: Vec<f32> = (0..N).map(|i| part(i).fold(f32::MIN, f32::max)).collect();
+        for value in values.iter().flatten() {
+            self.data.extend(value.to_le_bytes());
+        }
+        let end = self.start.saturating_add(self.data.len());
+        self.accessors.push(serde_json::json!({
+            "bufferView": self.first.0.saturating_add(self.views.len()),
+            "componentType": 5126, "count": values.len(), "type": kind, "min": low, "max": high,
+        }));
+        self.views.push(serde_json::json!({
+            "buffer": 0, "byteOffset": offset, "byteLength": end.saturating_sub(offset),
+        }));
+        self.first
+            .1
+            .saturating_add(self.accessors.len().saturating_sub(1))
+    }
+}
+
+/// `glb` with the animation of the `moving` nodes, one key for every frame of the scene: the
+/// writer of `arc-io-mesh` has no animations.
+fn with_animation(
+    glb: &[u8],
+    moving: &[(usize, SceneObject)],
+    settings: &SceneSettings,
+) -> Result<Vec<u8>> {
+    let invalid = || Error::new(arc_io_mesh::codes::MESH_WRITE_VALUE_INVALID);
+    let frames: Vec<f64> = (settings.start..=settings.end)
+        .take(MAX_FRAMES.saturating_add(1))
+        .map(f64::from)
+        .collect();
+    let values = frames.len().saturating_mul(moving.len()).saturating_mul(10);
+    if frames.len() > MAX_FRAMES || values > MAX_VALUES {
+        return Err(
+            Error::new(meshbuilder_model::error::codes::LIMIT_EXCEEDED).with_arg("what", "keys")
+        );
+    }
+    let (mut document, rest) = gltf_json(glb).ok_or_else(invalid)?;
+    let mut data = rest.get(8..).unwrap_or_default().to_vec();
+    data.resize(data.len().next_multiple_of(4), 0);
+    let count = |name: &str| {
+        document
+            .get(name)
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, Vec::len)
+    };
+    let mut numbers = Numbers {
+        start: data.len(),
+        data: Vec::new(),
+        views: Vec::new(),
+        accessors: Vec::new(),
+        first: (count("bufferViews"), count("accessors")),
+    };
+    let first = f64::from(settings.start);
+    let rate = f64::from(settings.rate);
+    let times: Vec<[f32; 1]> = frames
+        .iter()
+        .map(|f| singles([(f - first) / rate]))
+        .collect();
+    let times = numbers.add("SCALAR", &times);
+    let (mut samplers, mut channels) = (Vec::new(), Vec::new());
+    for (node, object) in moving {
+        let mut parts = (Vec::new(), Vec::new(), Vec::new());
+        let mut before = [0.0; 4];
+        for frame in &frames {
+            let (translation, mut turn, scale) = node_parts(&placement_at(object, *frame)?);
+            // A quaternion and its negative are one rotation; the way to the nearer one is short.
+            if turn.iter().zip(&before).map(|(a, b)| a * b).sum::<f64>() < 0.0 {
+                turn = turn.map(|c| -c);
+            }
+            before = turn;
+            parts.0.push(singles(translation));
+            parts.1.push(singles(turn));
+            parts.2.push(singles(scale));
+        }
+        for (path, output) in [
+            ("translation", numbers.add("VEC3", &parts.0)),
+            ("rotation", numbers.add("VEC4", &parts.1)),
+            ("scale", numbers.add("VEC3", &parts.2)),
+        ] {
+            channels.push(serde_json::json!({
+                "sampler": samplers.len(), "target": {"node": node, "path": path},
+            }));
+            samplers.push(serde_json::json!({
+                "input": times, "output": output, "interpolation": "LINEAR",
+            }));
+        }
+    }
+    data.extend(numbers.data);
+    let root = document.as_object_mut().ok_or_else(invalid)?;
+    for (name, more) in [
+        ("bufferViews", numbers.views),
+        ("accessors", numbers.accessors),
+        (
+            "animations",
+            vec![serde_json::json!({"channels": channels, "samplers": samplers})],
+        ),
+    ] {
+        let list = root
+            .entry(name)
+            .or_insert_with(|| serde_json::json!([]))
+            .as_array_mut()
+            .ok_or_else(invalid)?;
+        list.extend(more);
+    }
+    let buffer = root
+        .get_mut("buffers")
+        .and_then(|b| b.get_mut(0))
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or_else(invalid)?;
+    buffer.insert("byteLength".to_owned(), data.len().into());
+    let mut chunk = u32::try_from(data.len())
+        .map_err(|_| invalid())?
+        .to_le_bytes()
+        .to_vec();
+    chunk.extend(b"BIN\0");
+    chunk.extend(data);
+    pack(glb, &document, &chunk)
+}
+
+/// The names of materials in a file, and the emissive color of those that have one by their index.
+type Written = (BTreeMap<ObjectId, String>, Vec<(usize, [f64; 3])>);
+
+/// Adds the materials `items` use to `file`.
+fn file_materials(
+    file: &mut MeshScene,
     items: &[Item],
     materials: &BTreeMap<ObjectId, Material>,
-    limits: &Limits,
-) -> Result<(Vec<u8>, LossReport)> {
-    let mut file = MeshScene::default();
+) -> Written {
     let used: BTreeSet<ObjectId> = items
         .iter()
         .flat_map(|i| (0..i.mesh.faces().len()).filter_map(|f| i.material(f)))
@@ -525,6 +743,20 @@ fn glb(
             ..FileMaterial::default()
         });
     }
+    (names, emissive)
+}
+
+/// The GLB file of `items` and `cameras`, with a node for each of them and for each object above
+/// them.
+fn glb(
+    snapshot: &Snapshot,
+    items: &[Item],
+    cameras: &[ObjectId],
+    materials: &BTreeMap<ObjectId, Material>,
+    limits: &Limits,
+) -> Result<(Vec<u8>, LossReport)> {
+    let mut file = MeshScene::default();
+    let (names, emissive) = file_materials(&mut file, items, materials);
     // The objects written and everything above them, so that each stays where it is.
     let mut nodes: BTreeMap<ObjectId, Option<&Item>> = BTreeMap::new();
     for item in items {
@@ -533,6 +765,15 @@ fn glb(
         }
         nodes.insert(item.id, Some(item));
     }
+    for camera in cameras {
+        for id in std::iter::once(*camera).chain(scene::ancestors(snapshot, *camera)?) {
+            nodes.entry(id).or_insert(None);
+        }
+    }
+    let (_, settings) = SceneSettings::of(snapshot)?;
+    let aspect = f64::from(settings.width) / f64::from(settings.height);
+    let mut lenses = Vec::new();
+    let mut moving = Vec::new();
     let index: BTreeMap<ObjectId, usize> = nodes.keys().copied().zip(0..).collect();
     let mut children = vec![Vec::new(); nodes.len()];
     for (&id, &at) in &index {
@@ -545,8 +786,26 @@ fn glb(
             None => file.roots.push(at),
         }
     }
-    for ((id, item), children) in nodes.into_iter().zip(children) {
+    let own = nodes.len();
+    for (at, ((id, item), mut children)) in nodes.into_iter().zip(children).enumerate() {
         let object = SceneObject::of(snapshot, id)?;
+        if let Some(camera) = Camera::of(&object)?.filter(|_| cameras.contains(&id)) {
+            // A camera of the file looks along its own Z axis, which is Y of a turned node: it has
+            // a node of its own that turns back.
+            children.push(own.saturating_add(lenses.len()));
+            let turn = std::f64::consts::FRAC_1_SQRT_2;
+            lenses.push(Node {
+                transform: Transform::Trs {
+                    translation: [0.0; 3],
+                    rotation: singles([-turn, 0.0, 0.0, turn]),
+                    scale: [1.0; 3],
+                },
+                camera: Some(file.cameras.len()),
+                ..Node::default()
+            });
+            file.cameras
+                .push(file_camera(&object.name, &camera, aspect));
+        }
         let mesh = match item {
             Some(item) => {
                 let first = file.meshes.len();
@@ -561,19 +820,37 @@ fn glb(
             None => None,
         };
         file.nodes.push(Node {
-            name: object.name,
-            transform: Transform::Matrix(node_matrix(&object.placement.matrix())),
+            name: object.name.clone(),
+            transform: if is_animated(&object) {
+                let (translation, rotation, scale) = node_parts(&object.placement);
+                Transform::Trs {
+                    translation: singles(translation),
+                    rotation: singles(rotation),
+                    scale: singles(scale),
+                }
+            } else {
+                Transform::Matrix(node_matrix(&object.placement.matrix()))
+            },
             mesh,
             children,
             ..Node::default()
         });
+        if is_animated(&object) {
+            moving.push((at, object));
+        }
     }
+    file.nodes.extend(lenses);
     let mut options = WriteOptions::with_encoding(Encoding::BinaryLittleEndian);
     let written = gltf::write(&file, &mut options)?;
     let bytes = if emissive.is_empty() {
         written.bytes
     } else {
         with_emission(&written.bytes, &emissive)?
+    };
+    let bytes = if moving.is_empty() {
+        bytes
+    } else {
+        with_animation(&bytes, &moving, &settings)?
     };
     Ok((bytes, written.report))
 }
@@ -601,7 +878,13 @@ fn with_emission(glb: &[u8], emissive: &[(usize, [f64; 3])]) -> Result<Vec<u8>> 
             .ok_or_else(invalid)?;
         material.insert("emissiveFactor".to_owned(), serde_json::json!(factor));
     }
-    let mut json = serde_json::to_vec(&document).map_err(|_| invalid())?;
+    pack(glb, &document, rest)
+}
+
+/// A GLB file with the head of `glb`, the JSON of `document` and the chunks in `rest`.
+fn pack(glb: &[u8], document: &serde_json::Value, rest: &[u8]) -> Result<Vec<u8>> {
+    let invalid = || Error::new(arc_io_mesh::codes::MESH_WRITE_VALUE_INVALID);
+    let mut json = serde_json::to_vec(document).map_err(|_| invalid())?;
     json.resize(json.len().next_multiple_of(4), b' ');
     let total = 20_usize
         .saturating_add(json.len())

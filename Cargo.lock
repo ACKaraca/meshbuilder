@@ -1638,9 +1638,14 @@ dependencies = [
 name = "meshbuilder-cli"
 version = "0.1.0"
 dependencies = [
+ "arc-base",
  "arc-command",
  "arc-doc",
+ "arc-gpu",
+ "image",
  "meshbuilder-commands",
+ "meshbuilder-model",
+ "meshbuilder-ui",
  "serde_json",
 ]
 
@@ -1651,6 +1656,7 @@ dependencies = [
  "arc-base",
  "arc-command",
  "arc-doc",
+ "arc-geom",
  "arc-io-mesh",
  "arc-mesh",
  "meshbuilder-io",
@@ -1699,8 +1705,10 @@ dependencies = [
  "arc-command",
  "arc-doc",
  "arc-geom",
+ "arc-gpu",
  "arc-mesh",
  "arc-ui",
+ "image",
  "meshbuilder-commands",
  "meshbuilder-io",
  "meshbuilder-model",

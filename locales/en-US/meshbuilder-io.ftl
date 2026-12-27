@@ -17,3 +17,4 @@ mb-io-attributes-dropped = { $name } lost { $count } things that cannot be kept,
 mb-io-import-mesh = Import mesh
 mb-io-import-mesh-description = Creates objects from an OBJ, STL, PLY or glTF file and reports what was changed or left out.
 mb-io-attributes-not-written = The materials and texture coordinates of { $name } cannot be held by this format.
+mb-io-animation-not-written = The file has no place for { $count } animated values of { $name }.

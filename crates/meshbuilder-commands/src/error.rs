@@ -59,6 +59,18 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "mb-cmd-shape-edited",
     };
+    /// No object has a key at the wanted frames.
+    pub const NO_KEYS: ErrorCode = ErrorCode {
+        code: "mb.cmd.no_keys",
+        category: Category::NotFound,
+        message_id: "mb-cmd-no-keys",
+    };
+    /// The object has no path to follow.
+    pub const NO_PATH: ErrorCode = ErrorCode {
+        code: "mb.cmd.no_path",
+        category: Category::InvalidInput,
+        message_id: "mb-cmd-no-path",
+    };
 
     /// Every code of this crate.
     pub const ALL: &[ErrorCode] = &[
@@ -71,6 +83,8 @@ pub mod codes {
         FIELD_NOT_EDITABLE,
         FIELD_VALUE,
         SHAPE_EDITED,
+        NO_KEYS,
+        NO_PATH,
     ];
 }
 

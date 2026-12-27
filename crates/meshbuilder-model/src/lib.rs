@@ -14,7 +14,9 @@
 //! Lengths are meters, angles radians and Z points up. Nothing here depends on a window, a GPU
 //! or a file format.
 
+pub mod animation;
 pub mod attributes;
+pub mod camera;
 pub mod edit;
 pub mod error;
 pub mod generator;

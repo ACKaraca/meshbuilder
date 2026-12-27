@@ -1,6 +1,8 @@
 //! The interface of MeshBuilder on the components of `arc-ui` and `arc-app`: picking of vertices,
 //! edges and faces ([`pick`], [`region`]), the handles that move them ([`gizmo`]) and the controller of the viewport and the command line that acts
 //! on what is picked ([`interaction`]). The application wires them.
+//!
+//! [`picture`] draws pictures of a document without a window, for the application and the CLI.
 
 pub mod error;
 mod focus;
@@ -10,7 +12,9 @@ pub mod interaction;
 pub mod live;
 pub mod panels;
 pub mod pick;
+pub mod picture;
 pub mod region;
 mod session;
+pub mod shade;
 pub mod shortcuts;
 mod tooling;

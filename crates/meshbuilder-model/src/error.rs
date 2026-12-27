@@ -151,6 +151,12 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "mb-model-uv-missing",
     };
+    /// The object is no camera.
+    pub const NO_CAMERA: ErrorCode = ErrorCode {
+        code: "mb.model.no_camera",
+        category: Category::InvalidInput,
+        message_id: "mb-model-no-camera",
+    };
 
     /// Every code of this crate.
     pub const ALL: &[ErrorCode] = &[
@@ -178,6 +184,7 @@ pub mod codes {
         SETTING_RANGE,
         SETTINGS_INVALID,
         UV_MISSING,
+        NO_CAMERA,
     ];
 }
 

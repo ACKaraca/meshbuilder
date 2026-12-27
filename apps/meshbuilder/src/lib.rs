@@ -23,7 +23,7 @@ use meshbuilder_ui::live::Live;
 use meshbuilder_ui::panels::{OutlinerPanel, PropertiesPanel};
 
 pub mod extract;
-pub mod shade;
+pub use meshbuilder_ui::shade;
 
 /// The viewport panel.
 pub const VIEWPORT: &str = "meshbuilder.viewport";

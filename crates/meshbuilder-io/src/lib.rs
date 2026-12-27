@@ -99,6 +99,13 @@ const ATTRIBUTES_LOST: Reason = Reason {
     message_id: "mb-io-attributes-not-written",
 };
 
+const ANIMATION_LOST: Reason = Reason {
+    code: "mb.io.animation_not_written",
+    outcome: Outcome::Dropped,
+    severity: Severity::Info,
+    message_id: "mb-io-animation-not-written",
+};
+
 /// Adds an item for `count` occurrences to `report`.
 fn add_loss(report: &mut LossReport, reason: Reason, object: ObjectId, name: &str, count: usize) {
     if count == 0 {

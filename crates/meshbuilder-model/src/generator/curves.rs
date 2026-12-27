@@ -370,7 +370,8 @@ settings!(
 
 impl Sweep {
     /// The points the profile stands at.
-    fn line(&self) -> Vec<Point3> {
+    #[must_use]
+    pub fn points(&self) -> Vec<Point3> {
         let n = self.path.len();
         let at = |i: isize| {
             let last = isize::try_from(n).unwrap_or(isize::MAX) - 1;
@@ -450,6 +451,6 @@ impl Shape for Sweep {
         } else {
             self.profile.clone()
         };
-        along(&self.line(), self.closed, &profile, self.caps)
+        along(&self.points(), self.closed, &profile, self.caps)
     }
 }

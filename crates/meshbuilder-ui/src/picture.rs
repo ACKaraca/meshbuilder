@@ -1,0 +1,302 @@
+//! Pictures of a document without a window: what the camera of the scene sees at a frame.
+//!
+//! A [`Painter`] uploads the meshes once and then draws any number of frames, so a sequence of an
+//! animation only moves what is there. The shading is the one of the viewport, without edges.
+
+use std::collections::BTreeMap;
+
+use arc_base::math::{Point3, Vector3};
+use arc_base::{Color, Error, Limits, ObjectId, Result, Tolerance};
+use arc_command::error::codes::PATH_IO;
+use arc_doc::Snapshot;
+use arc_geom::view::{Projection, ViewFrame};
+use arc_gpu::scene::{MeshInstance, MeshItem, RenderItem};
+use arc_gpu::{
+    DisplayOverrides, FrameExtras, GeometryId, Gpu, Image, Lighting, OverrideStyle, RenderSettings,
+    Renderer, Scene, SceneLimits, category_flags,
+};
+use arc_mesh::{AttributeKey, Channel, TriMeshBuilder};
+use image::{ExtendedColorType, ImageEncoder};
+use meshbuilder_model::animation::{visible_at, world_matrix_at};
+use meshbuilder_model::camera::{camera_of, scene_camera};
+use meshbuilder_model::material::{SceneSettings, Surface, materials};
+use meshbuilder_model::scene::{self, SceneObject};
+use meshbuilder_model::transform::Matrix;
+
+use crate::shade::corners;
+
+/// The direction to the eye and the angle of view of a picture without a camera.
+const TOWARD_EYE: [f64; 3] = [1.0, -1.4, 0.9];
+const FOV: f64 = 0.6;
+/// The room around the objects of such a picture, as a factor.
+const ROOM: f64 = 1.05;
+/// The category of transparent faces. An opacity below 1 is what makes the renderer blend them
+/// over the others; the rest of their opacity is in their color.
+const TRANSPARENT: u8 = 1;
+const NEARLY: f32 = 0.999;
+
+/// The faces of an object in one color.
+struct Part {
+    geometry: GeometryId,
+    color: Color,
+}
+
+/// An object as it was uploaded: in the coordinates of the scene, at its place in the document.
+struct Drawn {
+    id: ObjectId,
+    origin: Point3,
+    /// From the coordinates of the scene back to those of the object.
+    back: Matrix,
+    parts: Vec<Part>,
+}
+
+/// Draws pictures of one snapshot.
+pub struct Painter {
+    snapshot: Snapshot,
+    settings: SceneSettings,
+    scene: Scene,
+    renderer: Renderer,
+    drawn: Vec<Drawn>,
+    camera: Option<ObjectId>,
+    view: Option<ViewFrame>,
+}
+
+impl std::fmt::Debug for Painter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Painter")
+            .field("objects", &self.drawn.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A color of the document as bytes.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a part of 1 as a byte"
+)]
+fn bytes(color: [f64; 3]) -> [u8; 3] {
+    color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// The color of a surface.
+// shortcut: color, opacity and glow only; roughness and metal show once arc-gpu shades them.
+#[allow(clippy::cast_possible_truncation, reason = "a part of 1 as a single")]
+fn color_of(surface: &Surface) -> Color {
+    let [r, g, b] = bytes(surface.color.map(|c| c + surface.emission * 0.2 * c));
+    Color {
+        a: surface.opacity as f32,
+        ..Color::from_srgb8([r, g, b, 255])
+    }
+}
+
+/// The linear part of `m` as the three rows of an instance transform around the origin of an item.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "render data is f32 relative to an origin"
+)]
+fn rows(m: &Matrix) -> [[f32; 4]; 3] {
+    let [x, y, z] = [Vector3::x(), Vector3::y(), Vector3::z()].map(|axis| m.vector(&axis));
+    let row = |a: f64, b: f64, c: f64| [a as f32, b as f32, c as f32, 0.0];
+    [row(x.x, y.x, z.x), row(x.y, y.y, z.y), row(x.z, y.z, z.z)]
+}
+
+impl Painter {
+    /// Uploads every object of `snapshot`. The size, the background and the camera of the
+    /// pictures are those of `settings`, which are [`SceneSettings::of`] the snapshot unless
+    /// the caller wants others.
+    ///
+    /// # Errors
+    /// The errors of the model for an invalid object or mesh, and the `gpu.*` errors.
+    pub fn new(gpu: &Gpu, snapshot: &Snapshot, settings: SceneSettings) -> Result<Self> {
+        let limits = Limits::DEFAULT;
+        let mut scene = Scene::new(gpu, SceneLimits::DEFAULT)?;
+        let looks: BTreeMap<ObjectId, Color> = materials(snapshot)?
+            .iter()
+            .map(|(id, material)| (*id, color_of(&material.surface)))
+            .collect();
+        let plain = color_of(&Surface::default());
+        let mut drawn = Vec::new();
+        for id in scene::objects(snapshot)?.into_keys() {
+            let Some(mesh) = scene::evaluated(snapshot, id, &limits)? else {
+                continue;
+            };
+            let own = SceneObject::of(snapshot, id)?.material;
+            let world = scene::world_matrix(snapshot, id)?;
+            let origin = world.point(&Point3::origin());
+            let corners = corners(&mesh, &world);
+            let mut groups: BTreeMap<Option<ObjectId>, Vec<[u32; 3]>> = BTreeMap::new();
+            for ((face, _), triangles) in mesh.faces().iter().zip(&corners.faces) {
+                let face = mesh.attributes().faces.get(face);
+                let material = face.and_then(|f| f.material).or(own);
+                groups.entry(material).or_default().extend(triangles);
+            }
+            let mut parts = Vec::with_capacity(groups.len());
+            for (material, triangles) in groups {
+                if triangles.is_empty() {
+                    continue;
+                }
+                let normals = Channel::Vec3(corners.normals.clone());
+                let part = TriMeshBuilder::new(corners.positions.clone(), triangles)
+                    .channel(AttributeKey::Normal, normals)
+                    .build(&limits)?;
+                parts.push(Part {
+                    geometry: scene.add_geometry(&part, &origin)?,
+                    color: material
+                        .and_then(|m| looks.get(&m))
+                        .copied()
+                        .unwrap_or(plain),
+                });
+            }
+            drawn.push(Drawn {
+                id,
+                origin,
+                back: world.inverse()?,
+                parts,
+            });
+        }
+        Ok(Self {
+            snapshot: snapshot.clone(),
+            settings,
+            scene,
+            renderer: Renderer::new(gpu),
+            drawn,
+            camera: scene_camera(snapshot)?,
+            view: None,
+        })
+    }
+
+    /// Draws from `view` instead of the camera of the scene, for example what a window shows.
+    pub fn set_view(&mut self, view: ViewFrame) {
+        self.camera = None;
+        self.view = Some(view);
+    }
+
+    /// The items of `object` at `frame`.
+    fn items(&self, object: &Drawn, frame: f64) -> Result<Vec<RenderItem>> {
+        if !visible_at(&self.snapshot, object.id, frame)? {
+            return Ok(Vec::new());
+        }
+        let world = world_matrix_at(&self.snapshot, object.id, frame)?;
+        let way = world.after(&object.back);
+        let transform = rows(&way);
+        let origin = way.point(&object.origin);
+        let item = |part: &Part| {
+            let mut instance = MeshInstance::new(part.color);
+            instance.transform = transform;
+            if part.color.a < 1.0 {
+                instance.color.a = part.color.a / NEARLY;
+                instance.flags = category_flags(instance.flags, TRANSPARENT);
+            }
+            RenderItem::Mesh(MeshItem {
+                geometry: part.geometry,
+                origin,
+                instances: vec![instance],
+            })
+        };
+        Ok(object.parts.iter().map(item).collect())
+    }
+
+    /// The picture at `frame`: 8-bit sRGB with straight alpha. Without a camera the view shows
+    /// everything from the front right, and stays where it is for the frames after the first one.
+    ///
+    /// # Errors
+    /// The errors of the animation and of the camera, and the `gpu.*` errors.
+    pub fn paint(&mut self, frame: f64) -> Result<Image> {
+        let mut changes = Vec::with_capacity(self.drawn.len());
+        for object in &self.drawn {
+            changes.push((object.id, self.items(object, frame)?));
+        }
+        self.scene.update(changes)?;
+        let (width, height) = (self.settings.width, self.settings.height);
+        let view = match (self.camera, self.view) {
+            (Some(camera), _) => camera_of(&self.snapshot, camera, frame)?,
+            (None, Some(view)) => view,
+            (None, None) => {
+                let view = self.overview(f64::from(width) / f64::from(height.max(1)))?;
+                *self.view.insert(view)
+            }
+        };
+        let [r, g, b] = bytes(self.settings.background);
+        let alpha = if self.settings.transparent { 0 } else { 255 };
+        let settings = RenderSettings {
+            sample_count: 4,
+            lighting: Lighting::Soft,
+            background: Color::from_srgb8([r, g, b, alpha]),
+            ..RenderSettings::DEFAULT
+        };
+        let overrides = DisplayOverrides {
+            categories: vec![(TRANSPARENT, OverrideStyle::transparent(NEARLY))],
+            ..DisplayOverrides::default()
+        };
+        let extras = FrameExtras {
+            overrides: Some(&overrides),
+            ..FrameExtras::default()
+        };
+        let mut image =
+            self.renderer
+                .render_with(&mut self.scene, &view, width, height, &settings, &extras)?;
+        if self.settings.transparent {
+            straighten(&mut image.rgba8);
+        }
+        Ok(image)
+    }
+
+    /// A view of everything that is drawn.
+    fn overview(&self, aspect: f64) -> Result<ViewFrame> {
+        let (center, radius) = self
+            .scene
+            .bounding_sphere(None)
+            .unwrap_or((Point3::origin(), 1.0));
+        let view = ViewFrame::new(
+            center + Vector3::from(TOWARD_EYE),
+            center,
+            Vector3::z(),
+            Projection::Perspective { vertical_fov: FOV },
+            0.01,
+            1000.0,
+        )?;
+        arc_gpu::navigation::zoom_to_sphere(
+            &view,
+            &center,
+            radius * ROOM,
+            aspect,
+            &Tolerance::DEFAULT,
+        )
+    }
+}
+
+/// Over a transparent background the renderer leaves colors multiplied by their alpha, which a
+/// PNG file does not have.
+fn straighten(rgba8: &mut [u8]) {
+    for pixel in rgba8.chunks_exact_mut(4) {
+        let &mut [r, g, b, a] = pixel else {
+            continue;
+        };
+        if a == 0 || a == 255 {
+            continue;
+        }
+        let mut color = Color::from_srgb8([r, g, b, a]);
+        color.r /= color.a;
+        color.g /= color.a;
+        color.b /= color.a;
+        pixel.copy_from_slice(&color.to_srgb8());
+    }
+}
+
+/// The PNG file of a picture.
+///
+/// # Errors
+/// `cmd.path.io` when the picture cannot be encoded.
+pub fn png(image: &Image) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(
+            &image.rgba8,
+            image.width,
+            image.height,
+            ExtendedColorType::Rgba8,
+        )
+        .map_err(|_| Error::new(PATH_IO).with_detail("reason", "encoding"))?;
+    Ok(out)
+}
