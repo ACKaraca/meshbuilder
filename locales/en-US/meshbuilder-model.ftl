@@ -51,3 +51,4 @@ mb-model-connect-unavailable = Pick two or more vertices of one face that no edg
 mb-model-slide-unavailable = Pick edges in a line or a loop that have faces beside them.
 mb-model-brush-invalid = The brush setting { $setting } is out of its range.
 mb-model-no-camera = Pick a camera first.
+mb-model-brush-misses = The brush moved no point. Subdivide the faces or make the brush larger.

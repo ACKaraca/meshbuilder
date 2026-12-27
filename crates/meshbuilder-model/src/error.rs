@@ -303,6 +303,12 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "mb-model-brush-invalid",
     };
+    /// A stroke moved no vertex.
+    pub const BRUSH_MISSES: ErrorCode = ErrorCode {
+        code: "mb.model.brush_misses",
+        category: Category::InvalidInput,
+        message_id: "mb-model-brush-misses",
+    };
     /// The object is no camera.
     pub const NO_CAMERA: ErrorCode = ErrorCode {
         code: "mb.model.no_camera",
@@ -361,6 +367,7 @@ pub mod codes {
         CONNECT_UNAVAILABLE,
         SLIDE_UNAVAILABLE,
         BRUSH_INVALID,
+        BRUSH_MISSES,
         NO_CAMERA,
     ];
 }

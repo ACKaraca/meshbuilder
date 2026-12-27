@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use arc_base::Result;
+use arc_base::{Error, Result};
 use arc_command::{CommandSpec, Context, IdParam, Registry};
+use meshbuilder_model::error::codes::BRUSH_MISSES;
 use meshbuilder_model::operation::{Changed, Selection};
 use meshbuilder_model::sculpt::{Brush, Sample, Stroke};
 use schemars::JsonSchema;
@@ -50,6 +51,9 @@ fn sculpt(ctx: &mut Context<'_>, p: Params) -> Result<Sculpted> {
         let out = stroke.mesh()?;
         let pairs = mesh.vertices().iter().zip(out.vertices());
         moved = pairs.filter(|(a, b)| a != b).count();
+        if moved == 0 {
+            return Err(Error::new(BRUSH_MISSES));
+        }
         Ok(Changed {
             mesh: out,
             picked: Selection::default(),

@@ -1,14 +1,13 @@
 //! The brush of the window: taking it up, leading it over the selected object and laying it down.
 
 use arc_app::shell::InteractionContext;
-use arc_base::{Error, Result};
+use arc_base::Result;
 use arc_ui::egui::PointerButton;
 use arc_ui::{OptionControl, PointerEvent, PointerKind};
 use meshbuilder_commands::sculpt::SCULPT;
 use meshbuilder_commands::tools::setting_label;
 use meshbuilder_model::sculpt::{Brush, BrushKind};
 
-use crate::error::codes;
 use crate::focus::users;
 use crate::interaction::MeshInteraction;
 use crate::pick::{Mode, Pointer};
@@ -73,11 +72,7 @@ impl MeshInteraction {
             };
             return sculpting.set_brush(brush);
         }
-        let object = match (self.object, cx.selection()) {
-            (Some(object), _) if self.mode != Mode::Object => object,
-            (_, [one]) => *one,
-            _ => return Err(Error::new(codes::NO_OBJECT)),
-        };
+        let object = self.edited(cx)?;
         self.set_mode(cx, Mode::Object);
         let brush = Brush {
             brush: kind,

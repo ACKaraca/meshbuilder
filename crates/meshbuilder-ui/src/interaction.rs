@@ -23,6 +23,7 @@ use arc_command::prompt::{Accept, Prompt};
 use arc_command::{CommandLine, LineStep, Outcome, Registry, Submitted, Target};
 use arc_doc::Snapshot;
 use arc_geom::view::{Projection, ViewFrame};
+use arc_gpu::Look;
 use arc_ui::egui::{CursorIcon, PointerButton};
 use arc_ui::hooks::OverlayColor;
 use arc_ui::{
@@ -1267,6 +1268,11 @@ impl Interaction for MeshInteraction {
             inline_arguments: true,
             // The picked parts have their own color, which a tint of the object would hide.
             plain: self.mode != Mode::Object || self.sculpting.is_some(),
+            // The outline says what is selected; the material stays to be seen.
+            look: Look {
+                tint: 0.25,
+                ..Look::DEFAULT
+            },
             history: self.files.clone(),
             pointer_icon: (hot && session.is_none()).then_some(CursorIcon::Grab),
             ..InteractionOutput::default()

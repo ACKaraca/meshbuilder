@@ -156,6 +156,27 @@ impl MeshInteraction {
         self.begin(session);
     }
 
+    /// The object that a tool or a brush works on: the edited one, the selected one, or the only
+    /// one there is, which gets selected.
+    pub(crate) fn edited(&self, cx: &InteractionContext<'_>) -> Result<ObjectId> {
+        match (self.object, cx.selection()) {
+            (Some(object), _) if self.mode != Mode::Object => Ok(object),
+            (_, [one]) => Ok(*one),
+            (_, []) => {
+                let snapshot = cx.document()?.snapshot();
+                let objects = scene::objects(&snapshot)?.into_keys();
+                let mut meshes = objects
+                    .filter(|id| SceneObject::of(&snapshot, *id).is_ok_and(|o| o.mesh.is_some()));
+                let (Some(only), None) = (meshes.next(), meshes.next()) else {
+                    return Err(Error::new(codes::NO_OBJECT));
+                };
+                cx.ask(Intent::new(SELECT_SET).with("objects", vec![only.to_string()]));
+                Ok(only)
+            }
+            _ => Err(Error::new(codes::NO_OBJECT)),
+        }
+    }
+
     /// A session of `tool` on the picked components of the edited object, or on the whole mesh of
     /// the selected one.
     fn mesh_session(
@@ -166,11 +187,7 @@ impl MeshInteraction {
         params: Map<String, Value>,
     ) -> Result<Session> {
         let snapshot = cx.document()?.snapshot();
-        let object = match (self.object, cx.selection()) {
-            (Some(object), _) if self.mode != Mode::Object => object,
-            (_, [one]) => *one,
-            _ => return Err(Error::new(codes::NO_OBJECT)),
-        };
+        let object = self.edited(cx)?;
         let draws = params.is_empty() && cutting::draws(&tool.command);
         let picked = if self.mode == Mode::Object {
             Selection::default()

@@ -52,3 +52,4 @@ mb-model-connect-unavailable = Aynı yüzde, henüz bir kenarla bağlı olmayan 
 mb-model-slide-unavailable = Yanında yüz bulunan, bir sıra veya döngü oluşturan kenarlar seçin.
 mb-model-brush-invalid = Fırça ayarı { $setting } geçerli aralığın dışında.
 mb-model-no-camera = Önce bir kamera seçin.
+mb-model-brush-misses = Fırça hiçbir noktayı oynatmadı. Yüzeyleri bölün ya da fırçayı büyütün.

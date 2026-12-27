@@ -67,7 +67,7 @@ impl MeshInteraction {
             cx.ask(Intent::new(SELECT_SET).with("objects", objects));
             return Ok(());
         }
-        let object = self.object.ok_or_else(|| Error::new(codes::NO_OBJECT))?;
+        let object = self.edited(cx)?;
         let mesh = mesh_of(&snapshot, object).ok_or_else(|| Error::new(codes::NO_OBJECT))?;
         let start = match from {
             Some(mode) => converted(&mesh, &self.picked, mode),
