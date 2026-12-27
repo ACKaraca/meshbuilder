@@ -36,6 +36,7 @@ use meshbuilder_model::operation::Selection;
 use meshbuilder_model::scene::SceneObject;
 use serde_json::{Map, Value};
 
+use crate::cutting::{self, Cut};
 use crate::focus::{self, Focus, WORLD, converted, mesh_of, of_components, of_objects};
 use crate::gizmo::{AXES, Gizmo, Handle, Verb};
 use crate::live::{Display, Edited, Live};
@@ -539,9 +540,15 @@ impl MeshInteraction {
 
     /// Follows the pointer while a tool runs: whether `event` belongs to the tool.
     fn steer(&mut self, cx: &InteractionContext<'_>, event: &PointerEvent) -> bool {
-        let Some(session) = &self.session else {
+        let Some(session) = &mut self.session else {
             return false;
         };
+        if let Some(done) = self.pointer.and_then(|p| session.draw(event, &p)) {
+            (self.moved, self.dirty) = (true, true);
+            self.take |= done;
+            self.grabbed |= event.kind == PointerKind::Press;
+            return event.kind != PointerKind::Move;
+        }
         self.moved |= event.kind == PointerKind::Move;
         self.dirty |= event.kind == PointerKind::Move && !session.fixed;
         match (event.kind, event.button) {
@@ -675,7 +682,7 @@ impl MeshInteraction {
         let (Some(session), Some(pointer)) = (&self.session, self.current_pointer(cx)) else {
             return Vec::new();
         };
-        let mut out = Vec::new();
+        let mut out = session.cut.as_ref().map_or_else(Vec::new, Cut::overlays);
         let held = session.hold.map(|h| (h.axis, h.plane));
         for (index, (axis, (_, color))) in session.axes.iter().zip(AXES).enumerate() {
             let shown = held.is_some_and(|(axis, plane)| (axis == index) != plane);
@@ -815,10 +822,20 @@ impl MeshInteraction {
             self.commit(cx)?;
         } else if text == LEAVE.0 {
             self.cancel(cx);
+        } else if text == cutting::BACK {
+            self.draw_back();
         } else {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    /// Takes back the last click of a drawn line.
+    pub(crate) fn draw_back(&mut self) {
+        if let Some(session) = self.session.as_mut().filter(|_| !self.typing[0]) {
+            session.draw_back();
+            self.dirty = true;
+        }
     }
 
     fn hold(&mut self, hold: Hold) {
@@ -874,7 +891,10 @@ impl MeshInteraction {
             if session.verb.is_some() {
                 out.extend(holds);
             }
-            out.extend(snaps);
+            match &session.cut {
+                Some(cut) => out.extend(cut.options()),
+                None => out.extend(snaps),
+            }
             out.push(option(TAKE.0, &TAKE.1, None, false));
             out.push(option(LEAVE.0, &LEAVE.1, None, false));
             return out;
@@ -1035,6 +1055,10 @@ impl Interaction for MeshInteraction {
                     self.cancel(cx);
                     return Ok(());
                 }
+                LineAction::Back => {
+                    self.draw_back();
+                    return Ok(());
+                }
                 _ => {}
             }
         }
@@ -1116,11 +1140,15 @@ impl Interaction for MeshInteraction {
         // Enter without a text does nothing between tools.
         status.has_last = false;
         let session = self.session.as_ref();
+        let cut = session.and_then(|s| s.cut.as_ref());
+        // Undo takes back a click while there is one.
+        status.answers += cut.map_or(0, Cut::clicks);
+        let prompt = cut.map_or(PROMPT.message_id, Cut::prompt);
         let hot = self.hot.is_some() || self.pressed.is_some();
         InteractionOutput {
             status,
             prompt: match session {
-                Some(_) => Some(Prompt::new("value", PROMPT.message_id, Accept::Expression)),
+                Some(_) => Some(Prompt::new("value", prompt, Accept::Expression)),
                 None => active.and_then(|s| s.prompt()).cloned(),
             },
             options: PromptControls {

@@ -96,6 +96,8 @@ pub enum Request {
     Commit,
     /// The tool ends without a result.
     Cancel,
+    /// The last click of a drawn line is taken back.
+    Back,
 }
 
 #[derive(Debug, Default)]

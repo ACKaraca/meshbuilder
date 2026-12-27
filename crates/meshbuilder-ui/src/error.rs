@@ -30,8 +30,28 @@ pub mod codes {
         message_id: "mb-ui-no-object",
     };
 
+    /// A click of the knife hit no surface of the edited object.
+    pub const CUT_OFF_SURFACE: ErrorCode = ErrorCode {
+        code: "mb.ui.cut_off_surface",
+        category: Category::InvalidInput,
+        message_id: "mb-ui-cut-off-surface",
+    };
+    /// The line of the knife between two clicks leaves the surface.
+    pub const CUT_LEAVES_SURFACE: ErrorCode = ErrorCode {
+        code: "mb.ui.cut_leaves_surface",
+        category: Category::InvalidInput,
+        message_id: "mb-ui-cut-leaves-surface",
+    };
+
     /// Every code of this crate.
-    pub const ALL: &[ErrorCode] = &[NO_FACES, NO_COMPONENTS, NO_EDGES, NO_OBJECT];
+    pub const ALL: &[ErrorCode] = &[
+        NO_FACES,
+        NO_COMPONENTS,
+        NO_EDGES,
+        NO_OBJECT,
+        CUT_OFF_SURFACE,
+        CUT_LEAVES_SURFACE,
+    ];
 }
 
 #[cfg(test)]

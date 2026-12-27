@@ -2,6 +2,7 @@
 //! edges and faces ([`pick`], [`region`]), the handles that move them ([`gizmo`]) and the controller of the viewport and the command line that acts
 //! on what is picked ([`interaction`]). The application wires them.
 
+mod cutting;
 pub mod error;
 mod focus;
 pub mod form;

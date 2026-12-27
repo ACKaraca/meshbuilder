@@ -23,6 +23,7 @@ use meshbuilder_model::operation::{Drag, Selection, parse_quantity};
 use meshbuilder_model::transform::Matrix;
 use serde_json::{Map, Value, json};
 
+use crate::cutting::Cut;
 use crate::gizmo::{Verb, across, along, around};
 use crate::live::{Live, Problem};
 use crate::pick::Pointer;
@@ -89,6 +90,8 @@ pub(crate) struct Session {
     /// The unit vectors a drag is held to.
     pub axes: [Vector3; 3],
     pub problem: Option<Problem>,
+    /// The line that the tool draws in place of a drag.
+    pub cut: Option<Cut>,
     /// The value for the label beside the pointer: numbers with their unit.
     pub shown: Vec<(f64, &'static str)>,
 }
@@ -127,6 +130,7 @@ impl Session {
             normal,
             axes,
             problem: None,
+            cut: None,
             shown: Vec::new(),
         }
     }
@@ -170,7 +174,7 @@ impl Session {
     /// Whether the settings leave everything as it is, so there is nothing to take.
     pub fn is_idle(&self) -> bool {
         match self.verb {
-            None => false,
+            None => self.cut.as_ref().is_some_and(Cut::is_idle),
             // Turning by nothing leaves everything, whatever the axis.
             Some(Verb::Rotate) => self.settings.get("angle") == Some(&json!(0.0)),
             Some(_) => self.settings == self.initial,
@@ -179,12 +183,15 @@ impl Session {
 
     /// Holds the drag to an axis or, when it is held to it already, lets it go.
     pub fn toggle_hold(&mut self, hold: Hold) {
+        if self.cut.is_some() {
+            return;
+        }
         self.hold = (self.hold != Some(hold)).then_some(hold);
     }
 
     /// Follows the pointer. `target` is a vertex to snap to.
     pub fn follow(&mut self, pointer: &Pointer, snap: Snap, target: Option<Point3>) {
-        if self.fixed {
+        if self.draw_to(pointer) || self.fixed {
             return;
         }
         let Some(anchor) = self.anchor else {
@@ -452,6 +459,10 @@ impl Session {
                 picked,
                 ..
             } => {
+                let shown = self.cut.as_ref().and_then(|cut| cut.show(*object, live));
+                if let Some(shown) = shown {
+                    return shown;
+                }
                 let settings = Value::Object(self.settings.clone());
                 let seed = object.as_u128();
                 let made = tool.preview(&settings, base, picked, seed, &Limits::DEFAULT)?;
