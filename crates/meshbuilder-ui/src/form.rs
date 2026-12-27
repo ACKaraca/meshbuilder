@@ -29,12 +29,15 @@ const REMOVE_POINT: Message = Message {
     message_id: "mb-ui-remove-point",
 };
 
-/// The names that say which variant a list of settings belongs to; they are no settings.
-const TAGS: [&str; 2] = ["shape", "kind"];
+/// Whether a name says which variant a list of settings belongs to; it is no setting.
+fn is_tag(name: &str, property: &Value) -> bool {
+    name == "shape" || (name == "kind" && property.get("const").is_some())
+}
 
 /// The settings that stand first, in this order; the others follow by name.
-const FIRST: [&str; 9] = [
-    "width", "depth", "height", "radius", "distance", "amount", "count", "segments", "rings",
+const FIRST: [&str; 10] = [
+    "kind", "width", "depth", "height", "radius", "distance", "amount", "count", "segments",
+    "rings",
 ];
 
 /// What a number measures.
@@ -505,7 +508,7 @@ impl<'a> Fields<'a> {
         let place = |name: &str| FIRST.iter().position(|n| *n == name).unwrap_or(FIRST.len());
         properties.sort_by_key(|(name, _)| place(name));
         for (name, property) in properties {
-            if TARGETS.contains(&name.as_str()) || TAGS.contains(&name.as_str()) {
+            if TARGETS.contains(&name.as_str()) || is_tag(name, property) {
                 continue;
             }
             let (optional, inner) = nullable(schema, resolved(schema, property));
