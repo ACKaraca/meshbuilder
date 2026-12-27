@@ -334,7 +334,7 @@ const GROUP_MODIFY: Message = Message {
 /// A way to draw the meshes: the text that chooses it, its icon, its name and what it shows.
 type Look = (&'static str, &'static str, Message, Message);
 
-const LOOKS: [Look; 4] = [
+const LOOKS: [Look; 5] = [
     (
         "display.edges",
         "display-edges",
@@ -353,6 +353,16 @@ const LOOKS: [Look; 4] = [
         },
         Message {
             message_id: "mb-app-display-surface-hint",
+        },
+    ),
+    (
+        "display.lit",
+        "display-material",
+        Message {
+            message_id: "mb-app-display-lit",
+        },
+        Message {
+            message_id: "mb-app-display-lit-hint",
         },
     ),
     (

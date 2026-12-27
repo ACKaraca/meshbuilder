@@ -178,7 +178,7 @@ pub fn extract(
     };
     let (picked, plain): (Vec<_>, Vec<_>) = mesh.edges().all.into_iter().partition(is_picked);
     // The edges of an object being edited are its handles: they always show.
-    if display != Display::Surface || edited.is_some() {
+    if !matches!(display, Display::Surface | Display::Lit) || edited.is_some() {
         let color = if display == Display::Wire { WIRE } else { EDGE };
         lines(plain.into_iter().map(Vec::from).collect(), color, EDGE_PX);
     }

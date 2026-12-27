@@ -39,6 +39,8 @@ pub enum Display {
     Edges,
     /// Shaded faces alone.
     Surface,
+    /// Faces under sun and sky, with cast shadows, as a picture shows them.
+    Lit,
     /// Edges alone.
     Wire,
     /// Faces that show what is behind them, with edges.

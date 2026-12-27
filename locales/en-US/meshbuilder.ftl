@@ -129,3 +129,5 @@ mb-app-picture-title = Save picture
 mb-app-picture-filter = PNG picture
 mb-app-group-pictures = Pictures
 mb-app-sequence-title = Save picture sequence
+mb-app-display-lit = Light and shadow
+mb-app-display-lit-hint = Shows the faces under sun and sky with cast shadows, as a saved picture does.

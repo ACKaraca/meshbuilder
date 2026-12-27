@@ -51,8 +51,8 @@ const MESH_KEYS: &[(char, &str)] = &[
     ('x', "meshbuilder.mesh.delete"),
     ('a', "meshbuilder.mesh.select kind=all"),
     ('l', "meshbuilder.mesh.select kind=linked"),
-    ('+', "meshbuilder.mesh.select kind=grow"),
-    ('-', "meshbuilder.mesh.select kind=shrink"),
+    ('.', "meshbuilder.mesh.select kind=grow"),
+    (',', "meshbuilder.mesh.select kind=shrink"),
 ];
 
 /// An entry of a menu. A command without a label has its own; an empty line separates.

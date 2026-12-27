@@ -23,7 +23,7 @@ use arc_command::prompt::{Accept, Prompt};
 use arc_command::{CommandLine, LineStep, Outcome, Registry, Submitted, Target};
 use arc_doc::Snapshot;
 use arc_geom::view::{Projection, ViewFrame};
-use arc_gpu::Look;
+use arc_gpu::{Light, Look};
 use arc_ui::egui::{CursorIcon, PointerButton};
 use arc_ui::hooks::OverlayColor;
 use arc_ui::{
@@ -45,7 +45,7 @@ use crate::focus::{self, Focus, WORLD, converted, mesh_of, of_components, of_obj
 use crate::gizmo::{AXES, Gizmo, Handle, Verb};
 use crate::live::{Display, Edited, Live};
 use crate::pick::{Component, Mode, Pointer, Scene, pick};
-use crate::picture::{PICTURE, SEQUENCE};
+use crate::picture::{DAYLIGHT, PICTURE, SEQUENCE};
 use crate::playing::{Following, Recording};
 use crate::region::{Region, pick_region};
 use crate::sculpt::Sculpting;
@@ -125,9 +125,10 @@ const VERBS: [(Verb, &str, Message); 3] = [
 ];
 
 /// The texts that choose how the viewport draws the meshes.
-pub const DISPLAYS: [(Display, &str); 4] = [
+pub const DISPLAYS: [(Display, &str); 5] = [
     (Display::Edges, "display.edges"),
     (Display::Surface, "display.surface"),
+    (Display::Lit, "display.lit"),
     (Display::Wire, "display.wire"),
     (Display::XRay, "display.xray"),
 ];
@@ -1271,6 +1272,11 @@ impl Interaction for MeshInteraction {
             // The outline says what is selected; the material stays to be seen.
             look: Look {
                 tint: 0.25,
+                light: if self.live.display() == Display::Lit {
+                    DAYLIGHT
+                } else {
+                    Light::DEFAULT
+                },
                 ..Look::DEFAULT
             },
             history: self.files.clone(),

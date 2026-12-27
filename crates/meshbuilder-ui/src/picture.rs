@@ -18,8 +18,8 @@ use arc_doc::Snapshot;
 use arc_geom::view::{Projection, ViewFrame};
 use arc_gpu::scene::{MeshInstance, MeshItem, RenderItem};
 use arc_gpu::{
-    DisplayOverrides, FrameExtras, GeometryId, Gpu, GpuSettings, Image, Lighting, OverrideStyle,
-    RenderSettings, Renderer, Scene, SceneLimits, category_flags,
+    Corners, DisplayOverrides, FrameExtras, GeometryId, Gpu, GpuSettings, Image, Light, Lighting,
+    Look, OverrideStyle, RenderSettings, Renderer, Scene, SceneLimits, SunLight, category_flags,
 };
 use arc_mesh::{AttributeKey, Channel, TriMeshBuilder};
 use image::{ExtendedColorType, ImageEncoder};
@@ -43,6 +43,17 @@ const ROOM: f64 = 1.05;
 /// over the others; the rest of their opacity is in their color.
 const TRANSPARENT: u8 = 1;
 const NEARLY: f32 = 0.999;
+
+/// The light of pictures and of the lit view.
+pub(crate) const DAYLIGHT: Light = Light {
+    sunlight: Some(SunLight { sun: 1.0, sky: 1.0 }),
+    shadows: 0.6,
+    corners: Corners {
+        strength: 0.5,
+        radius: 0.3,
+    },
+    ..Light::DEFAULT
+};
 
 /// The faces of an object in one color.
 struct Part {
@@ -232,6 +243,10 @@ impl Painter {
         let settings = RenderSettings {
             sample_count: 4,
             lighting: Lighting::Soft,
+            look: Look {
+                light: DAYLIGHT,
+                ..Look::DEFAULT
+            },
             background: Color::from_srgb8([r, g, b, alpha]),
             ..RenderSettings::DEFAULT
         };

@@ -130,3 +130,5 @@ mb-app-picture-title = Resim kaydet
 mb-app-picture-filter = PNG resmi
 mb-app-group-pictures = Resimler
 mb-app-sequence-title = Resim dizisi kaydet
+mb-app-display-lit = Işık ve gölge
+mb-app-display-lit-hint = Yüzeyleri güneş ve gök ışığında, gölgeleriyle gösterir. Kaydedilen resim de böyledir.
