@@ -18,6 +18,7 @@ use serde::Serialize;
 pub mod error;
 pub mod mesh;
 pub mod object;
+pub mod sculpt;
 pub mod shapes;
 pub mod tool;
 pub mod tools;
@@ -84,6 +85,7 @@ pub fn registry() -> Result<Registry> {
     let mut registry = Registry::new();
     object::register(&mut registry)?;
     mesh::register(&mut registry)?;
+    sculpt::register(&mut registry)?;
     meshbuilder_io::register(&mut registry)?;
     Ok(registry)
 }

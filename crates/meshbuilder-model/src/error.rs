@@ -152,6 +152,13 @@ pub mod codes {
         message_id: "mb-model-uv-missing",
     };
 
+    /// The setting or sample value of a brush in the argument `setting` is out of its range.
+    pub const BRUSH_INVALID: ErrorCode = ErrorCode {
+        code: "mb.model.brush_invalid",
+        category: Category::InvalidInput,
+        message_id: "mb-model-brush-invalid",
+    };
+
     /// Every code of this crate.
     pub const ALL: &[ErrorCode] = &[
         MESH_INVALID,
@@ -178,6 +185,7 @@ pub mod codes {
         SETTING_RANGE,
         SETTINGS_INVALID,
         UV_MISSING,
+        BRUSH_INVALID,
     ];
 }
 

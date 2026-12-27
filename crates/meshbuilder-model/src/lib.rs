@@ -22,9 +22,11 @@ pub mod identity;
 pub mod material;
 pub mod mesh;
 pub mod modifier;
+mod near;
 pub mod operation;
 pub mod primitive;
 pub mod scene;
+pub mod sculpt;
 pub mod tools;
 pub mod transform;
 

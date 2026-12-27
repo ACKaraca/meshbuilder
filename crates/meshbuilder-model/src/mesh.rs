@@ -3,7 +3,8 @@
 //! Edges are not stored; [`PolyMesh::edges`] derives them. An edge with more than two faces is
 //! allowed and reported by [`Edges`], never repaired.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
+use std::sync::Arc;
 
 use arc_base::math::{Point2, Point3, Vector3};
 use arc_base::{Error, Limits, Result, Tolerance};
@@ -35,8 +36,9 @@ const CORNER_BYTES: u64 = 4;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PolyMesh {
     vertices: Vec<(ComponentId, Point3)>,
-    faces: Vec<(ComponentId, Vec<u32>)>,
-    attributes: Attributes,
+    /// Shared, so that a mesh whose vertices only move is copied in no time.
+    faces: Arc<Vec<(ComponentId, Vec<u32>)>>,
+    attributes: Arc<Attributes>,
 }
 
 /// The edges of a mesh as pairs of vertex indices, lower index first, in increasing order.
@@ -106,8 +108,8 @@ impl PolyMesh {
         }
         Ok(Self {
             vertices,
-            faces,
-            attributes: Attributes::default(),
+            faces: Arc::new(faces),
+            attributes: Arc::default(),
         })
     }
 
@@ -120,7 +122,7 @@ impl PolyMesh {
     /// This mesh with `attributes`, less those of components it does not have.
     #[must_use]
     pub fn with_attributes(mut self, attributes: Attributes) -> Self {
-        self.attributes = crate::edit::pruned(&self, attributes);
+        self.attributes = Arc::new(crate::edit::pruned(&self, attributes));
         self
     }
 
@@ -169,16 +171,19 @@ impl PolyMesh {
     /// The edges, derived from the faces.
     #[must_use]
     pub fn edges(&self) -> Edges {
-        let mut uses: BTreeMap<[u32; 2], u32> = BTreeMap::new();
-        for (_, corners) in &self.faces {
-            for [a, b] in sides(corners) {
-                *uses.entry([a.min(b), a.max(b)]).or_default() += 1;
-            }
-        }
+        let every = self.faces.iter().flat_map(|(_, corners)| sides(corners));
+        let mut all: Vec<[u32; 2]> = every.map(crate::edit::key).collect();
+        all.sort_unstable();
+        let uses = |count: fn(usize) -> bool| {
+            let runs = all.chunk_by(|a, b| a == b);
+            runs.filter(|run| count(run.len())).count()
+        };
+        let (border, non_manifold) = (uses(|n| n == 1), uses(|n| n > 2));
+        all.dedup();
         Edges {
-            border: uses.values().filter(|n| **n == 1).count(),
-            non_manifold: uses.values().filter(|n| **n > 2).count(),
-            all: uses.into_keys().collect(),
+            all,
+            border,
+            non_manifold,
         }
     }
 
@@ -200,7 +205,7 @@ impl PolyMesh {
                 out.extend(c.to_le_bytes());
             }
         }
-        for (id, corners) in &self.faces {
+        for (id, corners) in self.faces.iter() {
             out.extend(id.0.to_le_bytes());
             out.extend(count(corners.len()));
         }
@@ -339,7 +344,7 @@ impl PolyMesh {
 }
 
 /// The sides of a face as directed pairs of vertex indices, the closing side last.
-pub fn sides(corners: &[u32]) -> impl Iterator<Item = [u32; 2]> + '_ {
+pub fn sides(corners: &[u32]) -> impl Iterator<Item = [u32; 2]> + Clone + '_ {
     corners
         .iter()
         .copied()
