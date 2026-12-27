@@ -113,6 +113,12 @@ impl Matrix {
             .all(|c| c.is_finite())
     }
 
+    /// The bits of the coefficients, which tell two maps apart.
+    pub(crate) fn bits(&self) -> [u64; 12] {
+        let mut all = self.linear.iter().chain(self.offset.iter());
+        std::array::from_fn(|_| all.next().map_or(0, |c| c.to_bits()))
+    }
+
     /// The inverse map.
     ///
     /// # Errors

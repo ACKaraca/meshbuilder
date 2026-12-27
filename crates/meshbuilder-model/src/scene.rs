@@ -3,7 +3,7 @@
 //! A scene object's parent is its header owner, so deleting a parent takes its children along.
 //! Its mesh is a separate object that several scene objects may share.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use arc_base::math::Vector3;
@@ -16,11 +16,12 @@ use arc_doc::{
 };
 
 use crate::attributes::{self, Attributes};
+use crate::cache;
 use crate::error::codes;
 use crate::generator::Generator;
 use crate::material::{Material, SceneSettings};
 use crate::mesh::{ENCODING, ENCODING_VERSION, PolyMesh};
-use crate::modifier::Modifier;
+use crate::modifier::{self, MAX_MODIFIERS, Modifier, Other, Refers};
 use crate::primitive::{MAX_RINGS, MAX_SEGMENTS, MIN_RINGS, MIN_SEGMENTS, Primitive};
 use crate::transform::{Matrix, Placement};
 
@@ -422,6 +423,13 @@ impl SceneObject {
             Some(Value::String(text)) => Ok(Some(text.clone())),
             Some(_) => Err(wrong_type()),
         };
+        let modifiers: Vec<Modifier> = text(3)?
+            .map(|text| from_text(&text))
+            .transpose()?
+            .unwrap_or_default();
+        if modifiers.len() > MAX_MODIFIERS {
+            return Err(Error::new(codes::LIMIT_EXCEEDED).with_arg("what", "modifiers"));
+        }
         Ok(Self {
             name: name.clone(),
             placement: Placement {
@@ -433,10 +441,7 @@ impl SceneObject {
             hidden: flag(0)?,
             locked: flag(1)?,
             material: reference(later(2))?,
-            modifiers: text(3)?
-                .map(|text| from_text(&text))
-                .transpose()?
-                .unwrap_or_default(),
+            modifiers,
             camera: text(4)?,
             animation: text(5)?,
         })
@@ -762,7 +767,7 @@ pub fn with_descendants(
     }
     let mut pending: Vec<ObjectId> = roots.into_iter().collect();
     let mut out = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     while let Some(id) = pending.pop() {
         if seen.insert(id) {
             out.push(id);
@@ -790,30 +795,173 @@ pub fn world_matrix(snapshot: &Snapshot, id: ObjectId) -> Result<Matrix> {
 }
 
 /// The mesh of the scene object `id` that commands edit, in its own coordinates; `None` for an
-/// object without a mesh. [`evaluated`] is the one it draws.
+/// object without a mesh. [`evaluated`] is the one it draws. A mesh that did not change since the
+/// last call comes from a cache.
 ///
 /// # Errors
 /// The errors of [`SceneObject::of`] and [`MeshData::of`].
-pub fn mesh_of(snapshot: &Snapshot, id: ObjectId, limits: &Limits) -> Result<Option<PolyMesh>> {
+pub fn mesh_of(
+    snapshot: &Snapshot,
+    id: ObjectId,
+    limits: &Limits,
+) -> Result<Option<Arc<PolyMesh>>> {
     let Some(mesh) = SceneObject::of(snapshot, id)?.mesh else {
         return Ok(None);
     };
-    MeshData::of(snapshot, mesh, limits)?
-        .mesh(mesh, limits)
-        .map(Some)
+    let stored = typed(snapshot, mesh, MESH)?;
+    Ok(Some(Arc::clone(&stored_mesh(&stored, limits)?.mesh)))
 }
 
-/// The mesh the scene object `id` draws: the one of [`mesh_of`] after its modifiers.
+/// The mesh in the values of the mesh object `stored`.
+fn stored_mesh(stored: &Arc<Object>, limits: &Limits) -> Result<Arc<Evaluated>> {
+    let key = cache::Key::new(stored, limits);
+    cache::get_or(key, || {
+        let mesh = MeshData::read(&stored.values, limits)?.mesh(stored.id, limits)?;
+        Ok(Evaluated {
+            mesh: Arc::new(mesh),
+            problems: Vec::new(),
+        })
+    })
+}
+
+/// What a scene object draws.
+#[derive(Debug)]
+pub struct Evaluated {
+    /// The mesh after the modifiers, in the coordinates of the object.
+    pub mesh: Arc<PolyMesh>,
+    /// The modifiers that were left out, by their index, and why.
+    pub problems: Vec<(usize, Error)>,
+}
+
+/// The most steps from an object over the objects its modifiers refer to.
+pub const MAX_REFERENCES: usize = 32;
+
+/// What the scene object `id` draws: the mesh of [`mesh_of`] after its modifiers; `None` for an
+/// object without a mesh. A modifier that fails is left out and reported, so the object is always
+/// there. The result comes from a cache while the mesh, the modifiers and the objects they refer
+/// to stay as they are; moving the object alone changes nothing.
 ///
 /// # Errors
-/// The errors of [`mesh_of`] and of a modifier.
-// shortcut: evaluated again for every caller, cache by revision when stacks get slow.
-pub fn evaluated(snapshot: &Snapshot, id: ObjectId, limits: &Limits) -> Result<Option<PolyMesh>> {
-    let Some(mesh) = mesh_of(snapshot, id, limits)? else {
+/// The errors of [`mesh_of`].
+pub fn evaluated(
+    snapshot: &Snapshot,
+    id: ObjectId,
+    limits: &Limits,
+) -> Result<Option<Arc<Evaluated>>> {
+    let modifiers = SceneObject::of(snapshot, id)?.modifiers;
+    evaluated_with(snapshot, id, &modifiers, limits)
+}
+
+/// As [`evaluated`], with `modifiers` in the place of those of the object.
+///
+/// # Errors
+/// The errors of [`mesh_of`].
+pub fn evaluated_with(
+    snapshot: &Snapshot,
+    id: ObjectId,
+    modifiers: &[Modifier],
+    limits: &Limits,
+) -> Result<Option<Arc<Evaluated>>> {
+    let Some(mesh) = SceneObject::of(snapshot, id)?.mesh else {
         return Ok(None);
     };
-    let modifiers = SceneObject::of(snapshot, id)?.modifiers;
-    crate::modifier::apply_all(&modifiers, mesh, limits).map(Some)
+    let stored = typed(snapshot, mesh, MESH)?;
+    let base = stored_mesh(&stored, limits)?;
+    if !modifiers.iter().any(|m| m.enabled) {
+        return Ok(Some(base));
+    }
+    let mut key = cache::Key::new(&stored, limits);
+    key.modifiers = serde_json::to_string(modifiers).unwrap_or_default();
+    let mut others = Vec::with_capacity(modifiers.len());
+    for modifier in modifiers {
+        let refers = if modifier.enabled {
+            modifier.kind.settings().refers()
+        } else {
+            Refers::Nowhere
+        };
+        let other = other(snapshot, id, refers, limits);
+        others.push(match other {
+            Ok(Some((shape, other))) => {
+                key.refer(Ok((shape.as_ref(), &other)));
+                Ok(Some(other))
+            }
+            Ok(None) => Ok(None),
+            Err(error) => {
+                key.refer(Err(error.code()));
+                Err(error)
+            }
+        });
+    }
+    cache::get_or(key, || {
+        let (mesh, problems) = modifier::apply_all(modifiers, others, &base.mesh, limits);
+        Ok(Evaluated { mesh, problems })
+    })
+    .map(Some)
+}
+
+/// What a modifier of the object `id` refers to, with the evaluation its mesh comes from.
+type Referred = (Option<Arc<Evaluated>>, Other);
+
+fn other(
+    snapshot: &Snapshot,
+    id: ObjectId,
+    refers: Refers,
+    limits: &Limits,
+) -> Result<Option<Referred>> {
+    let missing = |e: Error| Error::new(codes::MODIFIER_TARGET_MISSING).with_source(e);
+    let (target, shape) = match refers {
+        Refers::Nowhere => return Ok(None),
+        Refers::Place(target) => (target, None),
+        Refers::Shape(target) => {
+            SceneObject::of(snapshot, target).map_err(missing)?;
+            if is_circular(snapshot, id, target) {
+                return Err(Error::new(codes::MODIFIER_CYCLE)
+                    .with_arg("max", i64::try_from(MAX_REFERENCES).unwrap_or(i64::MAX)));
+            }
+            let shape = evaluated(snapshot, target, limits).map_err(missing)?;
+            let shape = shape.ok_or_else(|| Error::new(codes::MODIFIER_TARGET_MISSING))?;
+            (target, Some(shape))
+        }
+    };
+    let object = SceneObject::of(snapshot, target).map_err(missing)?;
+    let matrix = world_matrix(snapshot, id)?
+        .inverse()?
+        .after(&world_matrix(snapshot, target)?);
+    let other = Other {
+        mesh: shape
+            .as_ref()
+            .map(|s| Arc::clone(&s.mesh))
+            .unwrap_or_default(),
+        matrix,
+        material: object.material,
+    };
+    Ok(Some((shape, other)))
+}
+
+/// Whether the shape of `target` depends on that of `id`, or on a chain of more than
+/// [`MAX_REFERENCES`] objects. The answer does not depend on where an evaluation started, so
+/// every object of a circle looks the same whoever asks.
+fn is_circular(snapshot: &Snapshot, id: ObjectId, target: ObjectId) -> bool {
+    let mut level = BTreeSet::from([target]);
+    for _ in 0..MAX_REFERENCES {
+        if level.contains(&id) {
+            return true;
+        }
+        let objects = level
+            .iter()
+            .filter_map(|o| SceneObject::of(snapshot, *o).ok());
+        let modifiers = objects.flat_map(|o| o.modifiers).filter(|m| m.enabled);
+        level = modifiers
+            .filter_map(|m| match m.kind.settings().refers() {
+                Refers::Shape(next) => Some(next),
+                Refers::Nowhere | Refers::Place(_) => None,
+            })
+            .collect();
+        if level.is_empty() {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether the scene object `id` is drawn: neither it nor one above it is hidden.
@@ -841,7 +989,7 @@ pub fn free_name(
     wanted: &str,
     except: Option<ObjectId>,
 ) -> Result<String> {
-    let taken: std::collections::BTreeSet<String> = snapshot
+    let taken: BTreeSet<String> = snapshot
         .iter_type(OBJECT)?
         .filter(|(_, o)| o.header.owner == parent && Some(o.id) != except)
         .filter_map(|(_, o)| SceneObject::read(&o.values).ok())

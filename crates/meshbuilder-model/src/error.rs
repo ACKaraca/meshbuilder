@@ -145,6 +145,54 @@ pub mod codes {
         category: Category::CorruptData,
         message_id: "mb-model-settings-invalid",
     };
+    /// A modifier that needs another object has none.
+    pub const MODIFIER_TARGET: ErrorCode = ErrorCode {
+        code: "mb.model.modifier_target",
+        category: Category::InvalidInput,
+        message_id: "mb-model-modifier-target",
+    };
+    /// The object a modifier refers to does not exist any more or has no usable mesh.
+    pub const MODIFIER_TARGET_MISSING: ErrorCode = ErrorCode {
+        code: "mb.model.modifier_target_missing",
+        category: Category::NotFound,
+        message_id: "mb-model-modifier-target-missing",
+    };
+    /// The objects modifiers refer to form a circle, or a chain longer than the argument `max`.
+    pub const MODIFIER_CYCLE: ErrorCode = ErrorCode {
+        code: "mb.model.modifier_cycle",
+        category: Category::Conflict,
+        message_id: "mb-model-modifier-cycle",
+    };
+    /// The mesh has no size along the axis of a modifier.
+    pub const MODIFIER_FLAT: ErrorCode = ErrorCode {
+        code: "mb.model.modifier_flat",
+        category: Category::InvalidInput,
+        message_id: "mb-model-modifier-flat",
+    };
+    /// A body to combine is not closed.
+    pub const BOOLEAN_OPEN: ErrorCode = ErrorCode {
+        code: "mb.model.boolean_open",
+        category: Category::InvalidInput,
+        message_id: "mb-model-boolean-open",
+    };
+    /// Two bodies touch in a way that cannot be computed.
+    pub const BOOLEAN_FAILED: ErrorCode = ErrorCode {
+        code: "mb.model.boolean_failed",
+        category: Category::FailedOperation,
+        message_id: "mb-model-boolean-failed",
+    };
+    /// The surface to sweep has no border.
+    pub const PROFILE_CLOSED: ErrorCode = ErrorCode {
+        code: "mb.model.profile_closed",
+        category: Category::InvalidInput,
+        message_id: "mb-model-profile-closed",
+    };
+    /// The surface to sweep lies along the way of the sweep.
+    pub const PROFILE_FLAT: ErrorCode = ErrorCode {
+        code: "mb.model.profile_flat",
+        category: Category::InvalidInput,
+        message_id: "mb-model-profile-flat",
+    };
 
     /// Every code of this crate.
     pub const ALL: &[ErrorCode] = &[
@@ -171,6 +219,14 @@ pub mod codes {
         WRONG_TYPE,
         SETTING_RANGE,
         SETTINGS_INVALID,
+        MODIFIER_TARGET,
+        MODIFIER_TARGET_MISSING,
+        MODIFIER_CYCLE,
+        MODIFIER_FLAT,
+        BOOLEAN_OPEN,
+        BOOLEAN_FAILED,
+        PROFILE_CLOSED,
+        PROFILE_FLAT,
     ];
 }
 

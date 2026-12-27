@@ -271,12 +271,15 @@ impl<'a> Edit<'a> {
             }
         }
         if attributes.faces.values().any(|f| !f.uv.is_empty()) {
+            let source: HashMap<ComponentId, &Vec<u32>> =
+                self.source.faces().iter().map(|(id, c)| (*id, c)).collect();
             for (face, corners) in &faces {
-                let origin = self
-                    .parents
-                    .get(face)
-                    .and_then(|p| self.source.faces().get(*p))
-                    .map_or(*face, |(id, _)| *id);
+                let parent = self.parents.get(face);
+                let parent = parent.and_then(|p| self.source.faces().get(*p));
+                let origin = match parent {
+                    Some((_, corners)) => corners.as_slice(),
+                    None => source.get(face).map_or(&[][..], |c| c.as_slice()),
+                };
                 let mut own = attributes.face(*face);
                 if !own.uv.is_empty() {
                     let points: Vec<_> = corners
@@ -313,12 +316,12 @@ impl<'a> Edit<'a> {
     }
 }
 
-/// The texture coordinates of `points`, the corners of a face made from the face `origin` of
-/// `source`: a corner of that face keeps its own, any other place follows the map of the largest
-/// triangle of that face.
-fn carry_uv(
+/// The texture coordinates of `points`, the corners of a face made from the face of `source` with
+/// the corners `origin` and these `attributes`: a corner of that face keeps its own, any other
+/// place follows the map of the largest triangle of that face.
+pub(crate) fn carry_uv(
     source: &PolyMesh,
-    origin: ComponentId,
+    origin: &[u32],
     attributes: &FaceAttributes,
     points: &[(ComponentId, Point3)],
 ) -> Vec<(ComponentId, [f64; 2])> {
@@ -330,12 +333,11 @@ fn carry_uv(
             .collect();
     }
     let map = || {
-        let (_, corners) = source.faces().iter().find(|(id, _)| *id == origin)?;
         let corner = |v: u32| {
             let (id, p) = source.vertices().get(v as usize)?;
             Some((*p, *known.get(id)?))
         };
-        let triangles = source.triangulate_face(corners).into_iter();
+        let triangles = source.triangulate_face(origin).into_iter();
         triangles
             .filter_map(|[a, b, c]| {
                 let (a, b, c) = (corner(a)?, corner(b)?, corner(c)?);
