@@ -1,79 +1,195 @@
 //! The command tabs above the viewport: which tools a tab holds and the icon of each. The names
 //! and the descriptions are those of the commands.
 
-use arc_app::commands as app;
 use arc_app::shell::{ButtonSize, CommandGroup, CommandTab, ToolItem};
 use arc_command::Registry;
-use meshbuilder_commands::mesh::{DELETE_COMPONENTS, EXTRUDE, INSET, LOOP, MERGE, SUBDIVIDE};
 use meshbuilder_commands::modifier::{ADD, Kind, modifier_kinds};
-use meshbuilder_commands::object::{
-    CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, ROTATE_OBJECTS, SCALE_OBJECTS,
-};
+use meshbuilder_commands::object::CREATE;
 use meshbuilder_commands::shapes::shapes;
-use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 
 /// A message of the tabs.
 struct Message {
     message_id: &'static str,
 }
 
-/// A group of tools: its name and the command and the icon of each; an icon that starts with `!`
-/// is drawn large.
-type Tools = (Message, &'static [(&'static str, &'static str)]);
+/// A tool: the line that starts it, its icon and its name where that of the command does not say
+/// enough. An icon that starts with `!` is drawn large.
+type Tool = (&'static str, &'static str, Option<Message>);
+
+/// A group of tools with its name.
+type Tools = (Message, &'static [Tool]);
 
 const ZOOM_EXTENTS: Message = Message {
     message_id: "mb-app-tool-zoom-extents",
 };
 
-const EDIT: &[Tools] = &[
-    (
-        Message {
-            message_id: "mb-app-group-change",
-        },
-        &[
-            (MOVE_OBJECTS, "!move"),
-            (ROTATE_OBJECTS, "rotate"),
-            (SCALE_OBJECTS, "scale"),
-            (DUPLICATE, "duplicate"),
-            (INSTANCE, "instance"),
-            (DELETE, "delete"),
-        ],
-    ),
-    (
-        Message {
-            message_id: "mb-app-group-history",
-        },
-        &[(app::EDIT_UNDO, "undo"), (app::EDIT_REDO, "redo")],
-    ),
-    (
-        Message {
-            message_id: "mb-app-group-files",
-        },
-        &[(IMPORT_MESH, "import"), (EXPORT_MESH, "export")],
-    ),
+/// The tools of a tab: lines with their icons and, where needed, names.
+macro_rules! tools {
+    ($(message_id: $group:literal => [$($line:literal, $icon:literal $(, message_id: $name:literal)?;)*])*) => {
+        &[$((
+            Message { message_id: $group },
+            &[$(($line, $icon, tools!(@name $($name)?))),*],
+        )),*]
+    };
+    (@name) => { None };
+    (@name $name:literal) => { Some(Message { message_id: $name }) };
+}
+
+#[rustfmt::skip]
+const EDIT: &[Tools] = tools![
+    message_id: "mb-app-group-change" => [
+        "meshbuilder.object.move", "!move";
+        "meshbuilder.object.rotate", "rotate";
+        "meshbuilder.object.scale", "scale";
+        "meshbuilder.object.duplicate", "duplicate";
+        "meshbuilder.object.instance", "instance";
+        "meshbuilder.object.delete", "delete";
+    ]
+    message_id: "mb-app-group-combine" => [
+        "meshbuilder.object.boolean operation=union", "!boolean-union", message_id: "mb-app-tool-union";
+        "meshbuilder.object.boolean operation=difference", "!boolean-difference", message_id: "mb-app-tool-difference";
+        "meshbuilder.object.boolean operation=intersection", "!boolean-intersection", message_id: "mb-app-tool-intersection";
+        "meshbuilder.object.join", "join", message_id: "mb-app-tool-join";
+        "meshbuilder.object.separate", "separate", message_id: "mb-app-tool-separate";
+    ]
+    message_id: "mb-app-group-show" => [
+        "view.hide", "hide", message_id: "mb-app-tool-hide";
+        "view.isolate", "isolate", message_id: "mb-app-tool-isolate";
+        "view.show_all", "show-all", message_id: "mb-app-tool-show-all";
+    ]
+    message_id: "mb-app-group-history" => [
+        "app.edit.undo", "undo";
+        "app.edit.redo", "redo";
+    ]
+    message_id: "mb-app-group-files" => [
+        "meshbuilder.file.import_mesh", "import";
+        "meshbuilder.file.export_mesh", "export";
+    ]
 ];
 
-const MESH: &[Tools] = &[(
-    Message {
-        message_id: "mb-app-group-faces",
-    },
-    &[
-        (EXTRUDE, "!extrude"),
-        (INSET, "!inset"),
-        (LOOP, "!loop-cut"),
-        (SUBDIVIDE, "subdivide"),
-        (MERGE, "merge"),
-        (DELETE_COMPONENTS, "delete"),
-    ],
-)];
+#[rustfmt::skip]
+const MESH: &[Tools] = tools![
+    message_id: "mb-app-group-add" => [
+        "meshbuilder.mesh.extrude_faces", "!extrude", message_id: "mb-app-tool-extrude";
+        "meshbuilder.mesh.inset_faces", "!inset", message_id: "mb-app-tool-inset";
+        "meshbuilder.mesh.bevel", "!bevel", message_id: "mb-app-tool-bevel";
+        "meshbuilder.mesh.insert_loop", "!loop-cut", message_id: "mb-app-tool-loop";
+        "meshbuilder.mesh.bevel_vertices", "bevel-vertices", message_id: "mb-app-tool-bevel-vertices";
+        "meshbuilder.mesh.extrude_edges", "extrude-edges";
+        "meshbuilder.mesh.duplicate_faces", "duplicate-faces";
+        "meshbuilder.mesh.solidify", "solidify";
+        "meshbuilder.mesh.bridge", "bridge";
+        "meshbuilder.mesh.fill", "fill";
+        "meshbuilder.mesh.poke", "poke";
+        "meshbuilder.mesh.subdivide", "subdivide";
+    ]
+    message_id: "mb-app-group-cut" => [
+        "meshbuilder.mesh.knife", "!knife";
+        "meshbuilder.mesh.slice", "slice";
+        "meshbuilder.mesh.connect", "connect";
+        "meshbuilder.mesh.split_edges", "split-edges";
+    ]
+    message_id: "mb-app-group-remove" => [
+        "meshbuilder.mesh.merge", "merge";
+        "meshbuilder.mesh.merge_near", "merge-near";
+        "meshbuilder.mesh.collapse", "collapse-edge";
+        "meshbuilder.mesh.dissolve", "dissolve";
+        "meshbuilder.mesh.separate", "separate-faces";
+        "meshbuilder.mesh.rip", "rip";
+        "meshbuilder.mesh.delete", "delete", message_id: "mb-app-tool-delete";
+    ]
+];
 
-fn button(registry: &Registry, (command, icon): (&str, &str)) -> Option<ToolItem> {
-    let spec = registry.get(command)?;
+#[rustfmt::skip]
+const SHAPE: &[Tools] = tools![
+    message_id: "mb-app-group-move" => [
+        "meshbuilder.mesh.shrink_fatten", "!shrink-fatten", message_id: "mb-app-tool-shrink";
+        "meshbuilder.mesh.slide", "slide";
+        "meshbuilder.mesh.relax", "relax";
+        "meshbuilder.mesh.flatten", "flatten";
+        "meshbuilder.mesh.align", "align";
+        "meshbuilder.mesh.to_sphere", "to-sphere";
+        "meshbuilder.mesh.randomize", "randomize";
+        "meshbuilder.mesh.mirror", "mirror";
+        "meshbuilder.mesh.symmetrize", "symmetrize";
+    ]
+    message_id: "mb-app-group-faces" => [
+        "meshbuilder.mesh.triangulate", "triangulate";
+        "meshbuilder.mesh.quadrangulate", "quadrangulate";
+        "meshbuilder.mesh.spin_edge", "spin-edge";
+        "meshbuilder.mesh.flip", "flip";
+        "meshbuilder.mesh.make_consistent", "make-consistent";
+        "meshbuilder.mesh.clean", "clean";
+    ]
+    message_id: "mb-app-group-shading" => [
+        "meshbuilder.mesh.shade mode=smooth", "shade-smooth", message_id: "mb-app-tool-smooth";
+        "meshbuilder.mesh.shade mode=flat", "shade-flat", message_id: "mb-app-tool-flat";
+        "meshbuilder.mesh.shade mode=auto", "shade-auto", message_id: "mb-app-tool-auto";
+        "meshbuilder.mesh.mark_edges sharp=true", "mark-sharp", message_id: "mb-app-tool-sharp";
+        "meshbuilder.mesh.mark_edges seam=true", "mark-seam", message_id: "mb-app-tool-seam";
+        "meshbuilder.mesh.mark_edges crease=1", "mark-crease", message_id: "mb-app-tool-crease";
+    ]
+];
+
+#[rustfmt::skip]
+const SELECT: &[Tools] = tools![
+    message_id: "mb-app-group-select" => [
+        "meshbuilder.mesh.select kind=all", "!select-all", message_id: "mb-app-tool-all";
+        "meshbuilder.mesh.select kind=inverse", "!select-invert", message_id: "mb-app-tool-inverse";
+        "meshbuilder.mesh.select kind=linked", "select-linked", message_id: "mb-app-tool-linked";
+        "meshbuilder.mesh.select kind=grow", "select-more", message_id: "mb-app-tool-grow";
+        "meshbuilder.mesh.select kind=shrink", "select-less", message_id: "mb-app-tool-less";
+        "meshbuilder.mesh.select kind=edge_loop", "select-loop", message_id: "mb-app-tool-edge-loop";
+        "meshbuilder.mesh.select kind=edge_ring", "select-ring", message_id: "mb-app-tool-edge-ring";
+        "meshbuilder.mesh.select kind=face_loop", "loop-cut", message_id: "mb-app-tool-face-loop";
+        "meshbuilder.mesh.select kind=similar_normal", "align", message_id: "mb-app-tool-similar";
+        "meshbuilder.mesh.select kind=boundary", "select-boundary", message_id: "mb-app-tool-boundary";
+        "meshbuilder.mesh.select kind=border", "separate-faces", message_id: "mb-app-tool-border";
+        "meshbuilder.mesh.select kind=non_manifold", "make-consistent", message_id: "mb-app-tool-non-manifold";
+    ]
+];
+
+#[rustfmt::skip]
+const UV: &[Tools] = tools![
+    message_id: "mb-app-group-uv" => [
+        "meshbuilder.mesh.unwrap", "!uv-unwrap";
+        "meshbuilder.mesh.project_uv kind=box", "uv-box", message_id: "mb-app-tool-uv-box";
+        "meshbuilder.mesh.project_uv kind=cylinder", "uv-cylinder", message_id: "mb-app-tool-uv-cylinder";
+        "meshbuilder.mesh.project_uv kind=sphere", "uv-sphere", message_id: "mb-app-tool-uv-sphere";
+        "meshbuilder.mesh.project_uv kind=planar", "uv-planar", message_id: "mb-app-tool-uv-planar";
+        "meshbuilder.mesh.transform_uv", "uv-transform";
+        "meshbuilder.mesh.pack_uv", "uv-pack";
+    ]
+];
+
+#[rustfmt::skip]
+const SCULPT: &[Tools] = tools![
+    message_id: "mb-app-group-brushes" => [
+        "sculpt.draw", "!sculpt-draw", message_id: "mb-app-tool-draw";
+        "sculpt.clay", "!sculpt-clay", message_id: "mb-app-tool-clay";
+        "sculpt.smooth", "!sculpt-smooth", message_id: "mb-app-tool-sculpt-smooth";
+        "sculpt.grab", "!sculpt-grab", message_id: "mb-app-tool-grab";
+        "sculpt.inflate", "sculpt-inflate", message_id: "mb-app-tool-inflate";
+        "sculpt.flatten", "sculpt-flatten", message_id: "mb-app-tool-sculpt-flatten";
+        "sculpt.pinch", "sculpt-pinch", message_id: "mb-app-tool-pinch";
+        "sculpt.crease", "sculpt-crease", message_id: "mb-app-tool-sculpt-crease";
+        "sculpt.scrape", "sculpt-scrape", message_id: "mb-app-tool-scrape";
+    ]
+];
+
+fn button(registry: &Registry, (line, icon, name): &Tool) -> Option<ToolItem> {
+    let command = line.split(' ').next().unwrap_or_default();
+    // Lines without a command choose something in the viewport.
+    let spec = registry.get(command);
+    let label = match name {
+        Some(name) => name.message_id,
+        None => spec?.label(),
+    };
     let large = icon.strip_prefix('!');
     Some(ToolItem::IconButton {
-        label: spec.label().to_owned(),
-        hint: Some(spec.description().to_owned()),
-        line: command.to_owned(),
+        label: label.to_owned(),
+        hint: spec.map(|spec| spec.description().to_owned()),
+        line: (*line).to_owned(),
         icon: large.unwrap_or(icon).to_owned(),
         size: if large.is_some() {
             ButtonSize::Large
@@ -86,7 +202,7 @@ fn button(registry: &Registry, (command, icon): (&str, &str)) -> Option<ToolItem
 fn tab(registry: &Registry, label: &Message, groups: &[Tools]) -> CommandTab {
     let group = |(label, tools): &Tools| CommandGroup {
         label: label.message_id.to_owned(),
-        items: tools.iter().filter_map(|t| button(registry, *t)).collect(),
+        items: tools.iter().filter_map(|t| button(registry, t)).collect(),
     };
     CommandTab {
         label: label.message_id.to_owned(),
@@ -254,18 +370,46 @@ fn view() -> CommandTab {
 /// The command tabs.
 #[must_use]
 pub fn command_tabs(registry: &Registry) -> Vec<CommandTab> {
-    let label = Message {
-        message_id: "mb-app-tab-edit",
-    };
-    let edit = tab(registry, &label, EDIT);
-    let label = Message {
-        message_id: "mb-app-tab-mesh",
-    };
+    let tab = |label: Message, groups| tab(registry, &label, groups);
     vec![
         create(),
-        edit,
-        tab(registry, &label, MESH),
+        tab(
+            Message {
+                message_id: "mb-app-tab-edit",
+            },
+            EDIT,
+        ),
+        tab(
+            Message {
+                message_id: "mb-app-tab-select",
+            },
+            SELECT,
+        ),
+        tab(
+            Message {
+                message_id: "mb-app-tab-mesh",
+            },
+            MESH,
+        ),
+        tab(
+            Message {
+                message_id: "mb-app-tab-shape",
+            },
+            SHAPE,
+        ),
         modify(),
+        tab(
+            Message {
+                message_id: "mb-app-tab-uv",
+            },
+            UV,
+        ),
+        tab(
+            Message {
+                message_id: "mb-app-tab-sculpt",
+            },
+            SCULPT,
+        ),
         view(),
     ]
 }
@@ -364,6 +508,7 @@ pub fn icons() -> Vec<(String, String)> {
         "rotate",
         "rounded-box",
         "scale",
+        "sculpt-clay",
         "sculpt-crease",
         "sculpt-draw",
         "sculpt-flatten",
@@ -371,6 +516,7 @@ pub fn icons() -> Vec<(String, String)> {
         "sculpt-inflate",
         "sculpt-mask",
         "sculpt-pinch",
+        "sculpt-scrape",
         "sculpt-smooth",
         "select-all",
         "select-boundary",
@@ -432,6 +578,8 @@ pub fn icons() -> Vec<(String, String)> {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
 
+    use std::collections::BTreeMap;
+
     use super::*;
 
     #[test]
@@ -443,14 +591,15 @@ mod tests {
             .iter()
             .map(|(name, _)| (*name).to_owned());
         let names: Vec<String> = own.chain(starter).collect();
-        let tools = |list: &[Tools]| -> Vec<(&str, &str)> {
-            list.iter()
-                .flat_map(|(_, tools)| tools.iter().copied())
-                .collect()
-        };
-        for (command, icon) in [EDIT, MESH].into_iter().flat_map(tools) {
-            let known = registry.get(command).is_some();
-            assert!(known || command.starts_with("app."), "{command}");
+        let every = [EDIT, SELECT, MESH, SHAPE, UV, SCULPT]
+            .into_iter()
+            .flatten();
+        for (line, icon, _) in every.flat_map(|(_, tools)| tools.iter()) {
+            let command = line.split(' ').next().unwrap();
+            if command.starts_with("meshbuilder.") {
+                let parsed = arc_command::line::parse_line(&registry, &BTreeMap::new(), line);
+                assert!(parsed.is_ok_and(|p| p.is_some()), "{line}");
+            }
             let icon = icon.trim_start_matches('!').to_owned();
             assert!(names.contains(&icon), "{icon}");
         }

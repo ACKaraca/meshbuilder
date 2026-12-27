@@ -49,3 +49,4 @@ mb-model-rip-unavailable = Pick two or more edges in a row, or an edge that reac
 mb-model-spin-unavailable = Pick an edge between two faces that can share another edge.
 mb-model-connect-unavailable = Pick two or more vertices of one face that no edge joins yet.
 mb-model-slide-unavailable = Pick edges in a line or a loop that have faces beside them.
+mb-model-brush-invalid = The brush setting { $setting } is out of its range.

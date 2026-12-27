@@ -224,6 +224,28 @@ pub fn setting_label(name: &str) -> Option<&'static str> {
         "flat" => Message { message_id: "mb-set-flat" },
         "positive_to_negative" => Message { message_id: "mb-set-positive-to-negative" },
         "negative_to_positive" => Message { message_id: "mb-set-negative-to-positive" },
+        "soft" => Message { message_id: "mb-set-soft" },
+        "soft_radius" => Message { message_id: "mb-set-soft-radius" },
+        "soft_falloff" => Message { message_id: "mb-set-soft-falloff" },
+        "connected" => Message { message_id: "mb-set-connected" },
+        "linear" => Message { message_id: "mb-set-linear" },
+        "constant" => Message { message_id: "mb-set-constant" },
+        "brush" => Message { message_id: "mb-set-brush" },
+        "falloff" => Message { message_id: "mb-set-falloff" },
+        "spacing" => Message { message_id: "mb-set-spacing" },
+        "invert" => Message { message_id: "mb-set-invert" },
+        "symmetry_x" => Message { message_id: "mb-set-symmetry-x" },
+        "symmetry_y" => Message { message_id: "mb-set-symmetry-y" },
+        "symmetry_z" => Message { message_id: "mb-set-symmetry-z" },
+        "front_faces" => Message { message_id: "mb-set-front-faces" },
+        "auto_smooth" => Message { message_id: "mb-set-auto-smooth" },
+        "draw" => Message { message_id: "mb-set-draw" },
+        "grab" => Message { message_id: "mb-set-grab" },
+        "inflate" => Message { message_id: "mb-set-inflate" },
+        "flatten" => Message { message_id: "mb-set-flatten" },
+        "pinch" => Message { message_id: "mb-set-pinch" },
+        "clay" => Message { message_id: "mb-set-clay" },
+        "scrape" => Message { message_id: "mb-set-scrape" },
         _ => return None,
     };
     Some(message.message_id)
@@ -231,6 +253,8 @@ pub fn setting_label(name: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use arc_command::schema::schema_for;
+    use meshbuilder_model::sculpt::Brush;
     use serde_json::Value;
 
     use super::*;
@@ -241,7 +265,8 @@ mod tests {
         let mut missing = Vec::new();
         let tools = tools().into_iter().map(|tool| tool.settings);
         let modifiers = crate::modifier::modifier_kinds();
-        for settings in tools.chain(modifiers.into_iter().map(|kind| kind.settings)) {
+        let modifiers = modifiers.into_iter().map(|kind| kind.settings);
+        for settings in tools.chain(modifiers).chain([schema_for::<Brush>()]) {
             let properties = settings.get("properties").and_then(Value::as_object);
             for (name, schema) in properties.into_iter().flatten() {
                 missing.extend(setting_label(name).is_none().then(|| name.clone()));

@@ -34,13 +34,16 @@ use meshbuilder_commands::tools::tools;
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::operation::Selection;
 use meshbuilder_model::scene::SceneObject;
+use meshbuilder_model::sculpt::Brush;
 use serde_json::{Map, Value};
 
+use crate::brush;
 use crate::focus::{self, Focus, WORLD, converted, mesh_of, of_components, of_objects};
 use crate::gizmo::{AXES, Gizmo, Handle, Verb};
 use crate::live::{Display, Edited, Live};
 use crate::pick::{Component, Mode, Pointer, Scene, pick};
 use crate::region::{Region, pick_region};
+use crate::sculpt::Sculpting;
 use crate::session::{Hold, Session, Snap, Subject};
 use crate::shortcuts;
 use crate::tooling::Last;
@@ -141,6 +144,15 @@ const SNAPS: [(Snap, &str, Message); 2] = [
         },
     ),
 ];
+
+/// The option that carries what lies around along when components move.
+const SOFT: (&str, char, Message) = (
+    "edit.soft",
+    'o',
+    Message {
+        message_id: "mb-ui-soft",
+    },
+);
 
 /// The option that puts the handles along the axes of the object.
 const OWN_AXES: (&str, Message) = (
@@ -250,6 +262,15 @@ pub struct MeshInteraction {
     /// A text field had the keyboard in the frame before the last and in the last one.
     text_focus: [bool; 2],
     pub(crate) view: Option<ViewRequest>,
+    /// The brush, while one is taken up.
+    pub(crate) sculpting: Option<Sculpting>,
+    /// The brush as it was laid down.
+    pub(crate) brush: Brush,
+    /// The parameters of a stroke that ended, taken at the end of the frame.
+    pub(crate) stroke: Option<Map<String, Value>>,
+    /// Moving components carries what lies around along, as far as the last tool did.
+    pub(crate) soft: bool,
+    pub(crate) soft_radius: Option<Value>,
     /// The files read and written, shown above the command line.
     pub(crate) files: Vec<String>,
 }
@@ -292,6 +313,11 @@ impl MeshInteraction {
             typing: [false; 2],
             text_focus: [true; 2],
             view: None,
+            sculpting: None,
+            brush: Brush::default(),
+            stroke: None,
+            soft: false,
+            soft_radius: None,
             files: Vec::new(),
         }
     }
@@ -305,6 +331,7 @@ impl MeshInteraction {
     /// Changes what a click picks; what is picked becomes the components of the new kind there.
     pub(crate) fn set_mode(&mut self, cx: &InteractionContext<'_>, mode: Mode) {
         self.cancel(cx);
+        self.lay_down(cx);
         self.band = None;
         if self.mode == mode {
             return;
@@ -525,7 +552,8 @@ impl MeshInteraction {
 
     /// The handles where they stand; none while a tool runs.
     fn gizmo(&self, read_only: bool) -> Option<Gizmo> {
-        if self.session.is_some() || self.band.as_ref().is_some_and(|b| b.drawn) || read_only {
+        let busy = self.session.is_some() || self.sculpting.is_some();
+        if busy || self.band.as_ref().is_some_and(|b| b.drawn) || read_only {
             return None;
         }
         let focus = self.focus.as_ref()?.1.as_ref()?;
@@ -811,6 +839,14 @@ impl MeshInteraction {
             self.own_axes = !self.own_axes;
         } else if let Some(axis) = HOLDS.iter().position(|(id, _)| *id == text) {
             self.hold(Hold { axis, plane: false });
+        } else if text == SOFT.0 {
+            self.soft = !self.soft;
+        } else if let Some(brush) = brush::brush_of(text) {
+            self.take_up(cx, brush)?;
+        } else if text == brush::DONE.0 {
+            self.lay_down(cx);
+        } else if let Some(done) = self.view_option(cx, text)? {
+            return Ok(done);
         } else if text == TAKE.0 {
             self.commit(cx)?;
         } else if text == LEAVE.0 {
@@ -839,6 +875,12 @@ impl MeshInteraction {
         }
         if self.line.active().is_some() {
             return None;
+        }
+        if self.brush_key(letter) {
+            return Some(LineAction::ClearInput);
+        }
+        if letter == SOFT.1 && self.mode != Mode::Object {
+            return Some(LineAction::Submit(SOFT.0.to_owned()));
         }
         if let Some((_, id, ..)) = MODES.iter().find(|(_, _, key, _)| *key == letter) {
             return Some(LineAction::Submit((*id).to_owned()));
@@ -885,8 +927,14 @@ impl MeshInteraction {
         let verbs = VERBS
             .iter()
             .map(|(verb, id, label)| option(id, label, None, *verb == self.handles));
+        if let Some(sculpting) = &self.sculpting {
+            return brush::options(sculpting);
+        }
         let own = option(OWN_AXES.0, &OWN_AXES.1, None, self.own_axes);
-        modes.chain(verbs).chain([own]).chain(snaps).collect()
+        let soft =
+            (self.mode != Mode::Object).then(|| option(SOFT.0, &SOFT.2, Some(SOFT.1), self.soft));
+        let strip = modes.chain(verbs).chain([own]).chain(soft).chain(snaps);
+        strip.collect()
     }
 }
 
@@ -923,11 +971,23 @@ impl Interaction for MeshInteraction {
         if event.kind == PointerKind::Press {
             self.grabbed = false;
         }
-        if self.steer(cx, event)
+        if self.brush_pointer(cx, &pointer, event)
+            || self.steer(cx, event)
             || (self.session.is_none()
                 && (self.handle(cx, &pointer, event) || self.band(cx, &pointer, event)))
             || (self.grabbed && event.kind != PointerKind::Move)
         {
+            return true;
+        }
+        if event.kind == PointerKind::DoubleClick && self.mode != Mode::Object {
+            // The first click picked one component: an edge goes on to its loop, anything else to
+            // the whole connected part. Nothing to report: without a pick nothing happens.
+            let kind = if self.mode == Mode::Edge {
+                "edge_loop"
+            } else {
+                "linked"
+            };
+            let _ = self.select(cx, &Map::from_iter([("kind".into(), kind.into())]));
             return true;
         }
         if self.mode == Mode::Object
@@ -970,12 +1030,17 @@ impl Interaction for MeshInteraction {
         self.show_session(cx);
         let revision = cx.document().map_or(0, |d| d.snapshot().revision());
         self.show_picks(cx, revision);
-        self.live.set_form(self.form(revision));
+        self.brush_frame(cx);
+        let brush = self.sculpting.as_ref().map(Sculpting::form);
+        self.live.set_form(brush.or_else(|| self.form(revision)));
         self.overlays = self.show_band(cx.camera());
         self.overlays.extend(self.show_value(cx));
         if let (Some(gizmo), Some(pointer)) = (self.gizmo(cx.read_only()), self.current_pointer(cx))
         {
             self.overlays.extend(gizmo.overlays(&pointer, self.hot));
+        }
+        if let Some(sculpting) = &self.sculpting {
+            self.overlays.extend(sculpting.overlays());
         }
     }
 
@@ -989,6 +1054,7 @@ impl Interaction for MeshInteraction {
             self.line(cx, LineAction::Invoke(intent))?;
             more = true;
         }
+        more |= self.take_stroke(cx)?;
         if std::mem::take(&mut self.take) {
             // The last move of the pointer may have come with the release.
             self.show_session(cx);
@@ -1002,7 +1068,8 @@ impl Interaction for MeshInteraction {
 
     fn handles(&self, command: &str) -> bool {
         // Escape first drops the picked components, then the shell clears the selection.
-        command == SELECT_CLEAR && (!self.picked.is_empty() || self.band.is_some())
+        let own = !self.picked.is_empty() || self.band.is_some() || self.sculpting.is_some();
+        command == SELECT_CLEAR && own
     }
 
     fn line(&mut self, cx: &InteractionContext<'_>, action: LineAction) -> Result<()> {
@@ -1012,6 +1079,10 @@ impl Interaction for MeshInteraction {
             _ => String::new(),
         };
         if command == SELECT_CLEAR {
+            if self.sculpting.is_some() {
+                self.stop_brush(cx);
+                return Ok(());
+            }
             // Escape during a drag ends the drag only.
             if self.band.take().is_none_or(|b| !b.drawn) {
                 self.set_picked(self.object, Selection::default());
@@ -1088,6 +1159,13 @@ impl Interaction for MeshInteraction {
                 return KeyReply::Consumed;
             }
         } else if self.line.active().is_none() {
+            if self.brush_key(letter) {
+                return KeyReply::Consumed;
+            }
+            if letter == SOFT.1 && self.mode != Mode::Object {
+                self.soft = !self.soft;
+                return KeyReply::Consumed;
+            }
             if let Some((mode, ..)) = MODES.iter().find(|(_, _, key, _)| *key == letter) {
                 self.set_mode(cx, *mode);
                 return KeyReply::Consumed;
@@ -1103,7 +1181,7 @@ impl Interaction for MeshInteraction {
     }
 
     fn context_menu(&self, cx: &InteractionContext<'_>) -> Vec<ContextEntry> {
-        if self.grabbed || self.session.is_some() || cx.read_only() {
+        if self.grabbed || self.session.is_some() || self.sculpting.is_some() || cx.read_only() {
             return Vec::new();
         }
         shortcuts::menu(self.mode, &self.registry)
@@ -1134,7 +1212,7 @@ impl Interaction for MeshInteraction {
             overlays: self.overlays.clone(),
             inline_arguments: true,
             // The picked parts have their own color, which a tint of the object would hide.
-            plain: self.mode != Mode::Object,
+            plain: self.mode != Mode::Object || self.sculpting.is_some(),
             history: self.files.clone(),
             pointer_icon: (hot && session.is_none()).then_some(CursorIcon::Grab),
             ..InteractionOutput::default()
@@ -1147,6 +1225,7 @@ impl Interaction for MeshInteraction {
 
     fn closing(&mut self, cx: &InteractionContext<'_>) {
         self.cancel(cx);
+        self.lay_down(cx);
         self.live.set_edited(None);
         self.live.set_form(None);
     }

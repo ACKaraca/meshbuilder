@@ -39,6 +39,7 @@ pub mod error;
 pub mod mesh;
 pub mod modifier;
 pub mod object;
+pub mod sculpt;
 pub mod shapes;
 pub mod tool;
 pub mod tools;
@@ -107,6 +108,7 @@ pub fn registry() -> Result<Registry> {
     mesh::register(&mut registry)?;
     modifier::register(&mut registry)?;
     combine::register(&mut registry)?;
+    sculpt::register(&mut registry)?;
     meshbuilder_io::register(&mut registry)?;
     Ok(registry)
 }

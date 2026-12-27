@@ -5,6 +5,8 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use arc_base::math::Point3;
 use arc_base::{Limits, ObjectId};
 use arc_command::UndoBehavior;
@@ -21,9 +23,12 @@ use meshbuilder_commands::object::{
     CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, PARENT, ROTATE_OBJECTS, SCALE_OBJECTS, SET,
     SET_FIELD, TRANSFORM,
 };
+use meshbuilder_commands::sculpt::SCULPT;
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::material;
+use meshbuilder_model::operation::Length;
 use meshbuilder_model::scene::{self, MATERIAL, MESH, OBJECT, SceneObject};
+use meshbuilder_model::sculpt::{Brush, Sample, Stroke};
 use serde_json::{Value, json};
 
 /// The identifier of the face of `object` whose normal points up.
@@ -100,7 +105,7 @@ fn undo_and_redo_restore_every_command_exactly() {
         ),
         (
             MOVE,
-            json!({"id": a["id"], "faces": [face], "translation": [0, 0, 1]}),
+            json!({"id": a["id"], "faces": [face], "translation": [0, 0, 1], "soft": true, "soft_radius": "2 m"}),
         ),
         (SUBDIVIDE, json!({"id": a["id"], "faces": [face]})),
         (LOOP, json!({"id": a["id"], "edges": [edge], "factor": 0.3})),
@@ -125,6 +130,10 @@ fn undo_and_redo_restore_every_command_exactly() {
         (
             SCALE,
             json!({"id": a["id"], "faces": [face], "factors": [2, 2, 2]}),
+        ),
+        (
+            SCULPT,
+            json!({"id": b["id"], "radius": "40 cm", "samples": [{"at": [0, 0, 0.5]}]}),
         ),
         (DUPLICATE, json!({"objects": [a["id"], b["id"]]})),
         (DELETE, json!({"objects": [a["id"]]})),
@@ -981,4 +990,51 @@ fn selecting_names_components_and_changes_nothing() {
     );
     assert_eq!(others["faces"].as_array().unwrap().len(), 5);
     assert!(compare(&before, &env.snapshot()).is_empty());
+}
+
+#[test]
+fn a_stroke_replays_its_samples_and_refuses_what_is_no_stroke() {
+    let mut env = Env::new();
+    let ball = env.run(
+        CREATE,
+        json!({"shape": "sphere", "segments": 32, "rings": 16}),
+    );
+    let mesh = |env: &Env| {
+        let mesh = scene::mesh_of(&env.snapshot(), id(&ball["id"]), &Limits::DEFAULT);
+        mesh.unwrap().unwrap()
+    };
+    let before = mesh(&env);
+    let brush = Brush {
+        radius: Length(0.2),
+        symmetry_x: true,
+        auto_smooth: 0.3,
+        ..Brush::default()
+    };
+    // Numbers that a shorter text would round.
+    let samples: Vec<Sample> = (0..20)
+        .map(|i| Sample::new([0.1 / 3.0 * f64::from(i), 0.1, 0.5].into()))
+        .collect();
+    let mut stroke = Stroke::new(before.clone(), brush).unwrap();
+    for sample in &samples {
+        stroke.add(sample).unwrap();
+    }
+    let mut params = serde_json::to_value(brush).unwrap();
+    params["id"] = ball["id"].clone();
+    params["samples"] = serde_json::to_value(&samples).unwrap();
+    let out = env.run(SCULPT, params.clone());
+    assert!(out["moved"].as_u64().unwrap() > 20);
+    assert_eq!(*mesh(&env), stroke.mesh().unwrap());
+    assert!(env.document.undo().wait().unwrap().value);
+    assert_eq!(mesh(&env), before);
+
+    params["strength"] = json!(2);
+    assert_eq!(env.code(SCULPT, params.clone()), "cmd.params.invalid");
+    params["strength"] = json!(1);
+    params["radius"] = json!(0);
+    assert_eq!(env.code(SCULPT, params.clone()), "mb.model.brush_invalid");
+    params["radius"] = json!(1);
+    for samples in [json!([]), json!(vec![json!({"at": [0, 0, 0]}); 10_001])] {
+        params["samples"] = samples;
+        assert_eq!(env.code(SCULPT, params.clone()), "cmd.params.invalid");
+    }
 }

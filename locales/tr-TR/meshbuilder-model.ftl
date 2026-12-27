@@ -50,3 +50,4 @@ mb-model-rip-unavailable = Art arda iki veya daha çok kenar ya da açık sını
 mb-model-spin-unavailable = Başka bir kenarı paylaşabilecek iki yüzün arasındaki bir kenarı seçin.
 mb-model-connect-unavailable = Aynı yüzde, henüz bir kenarla bağlı olmayan iki veya daha çok nokta seçin.
 mb-model-slide-unavailable = Yanında yüz bulunan, bir sıra veya döngü oluşturan kenarlar seçin.
+mb-model-brush-invalid = Fırça ayarı { $setting } geçerli aralığın dışında.

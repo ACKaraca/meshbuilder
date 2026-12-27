@@ -46,16 +46,21 @@ impl Links {
             edges: BTreeMap::new(),
             vertices: vec![Vec::new(); mesh.vertices().len()],
         };
+        let mut every: Vec<([u32; 2], usize)> = Vec::new();
         for (index, (_, corners)) in mesh.faces().iter().enumerate() {
-            for side in sides(corners) {
-                out.edges.entry(key(side)).or_default().push(index);
-            }
+            every.extend(sides(corners).map(|side| (key(side), index)));
             for v in corners {
                 if let Some(faces) = out.vertices.get_mut(*v as usize) {
                     faces.push(index);
                 }
             }
         }
+        // Sorted first, the map is built in one go: much faster than edge by edge.
+        every.sort_unstable();
+        let edges = every.chunk_by(|a, b| a.0 == b.0);
+        let edges =
+            edges.filter_map(|run| Some((run.first()?.0, run.iter().map(|r| r.1).collect())));
+        out.edges = edges.collect();
         out
     }
 

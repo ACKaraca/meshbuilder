@@ -9,7 +9,7 @@ use arc_base::{Error, ObjectId, Result};
 use arc_command::error::codes::PATH_IO;
 use arc_command::{Invocation, Invoker, Outcome, Roots};
 use arc_ui::Intent;
-use meshbuilder_commands::mesh::DELETE_COMPONENTS;
+use meshbuilder_commands::mesh::{DELETE_COMPONENTS, SELECT};
 use meshbuilder_commands::object::{CREATE, DELETE, DUPLICATE};
 use meshbuilder_commands::shapes::shapes;
 use meshbuilder_commands::tool::{Picked, Tool};
@@ -77,7 +77,11 @@ impl MeshInteraction {
         over_view: bool,
     ) -> Result<()> {
         self.cancel(cx);
+        self.lay_down(cx);
         let components = self.mode != Mode::Object;
+        if command == SELECT && !params.contains_key("id") {
+            return self.select(cx, &params);
+        }
         if TARGETS.iter().any(|name| params.contains_key(*name)) {
             return self.run(cx, command, params).map(|_| ());
         }
@@ -157,10 +161,17 @@ impl MeshInteraction {
         let around = if picked.is_empty() { &every } else { &picked };
         let focus = of_components(&base, &world, around);
         let focus = focus.ok_or_else(|| Error::new(codes::NO_COMPONENTS))?;
+        let given_soft = params.contains_key("soft");
         let mut settings = match &tool.defaults {
             Value::Object(defaults) => defaults.clone(),
             _ => Map::new(),
         };
+        if self.soft && verb.is_some() && !given_soft {
+            settings.insert("soft".into(), true.into());
+            if let Some(radius) = &self.soft_radius {
+                settings.insert("soft_radius".into(), radius.clone());
+            }
+        }
         settings.extend(params);
         let mut initial = settings.clone();
         if let Some(Drag::Along(name) | Drag::Width(name)) = tool.drag {
@@ -334,6 +345,9 @@ impl MeshInteraction {
             Ok(outcome) => outcome.revision,
             Err(error) => return Err((error, Box::new(session))),
         };
+        if let Some(radius) = session.settings.get("soft_radius") {
+            self.soft_radius = Some(radius.clone());
+        }
         let (title, schema) = self.described(&session);
         self.last = Some(Last {
             command,
@@ -405,7 +419,7 @@ impl MeshInteraction {
     }
 
     /// Picks what the result `value` of a mesh command names.
-    fn take_picks(&mut self, cx: &InteractionContext<'_>, value: &Value) {
+    pub(crate) fn take_picks(&mut self, cx: &InteractionContext<'_>, value: &Value) {
         let read = || {
             let picked: Picked = serde_json::from_value(value.get("picked")?.clone()).ok()?;
             let object: ObjectId = value.get("id")?.as_str()?.parse().ok()?;
@@ -458,6 +472,9 @@ impl MeshInteraction {
             }
             Request::Commit => self.commit(cx),
             Request::Set(name, value) => {
+                if let Some(sculpting) = &mut self.sculpting {
+                    return sculpting.set(name, value);
+                }
                 if let Some(session) = &mut self.session {
                     session.settings.insert(name, value);
                     session.fixed = true;

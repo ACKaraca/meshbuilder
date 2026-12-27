@@ -336,6 +336,43 @@ impl Axis {
     }
 }
 
+/// How an effect gets weaker from its middle to its rim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub enum Falloff {
+    /// Round in the middle and at the rim.
+    #[default]
+    Smooth,
+    /// A half ball.
+    Sphere,
+    /// A cone.
+    Linear,
+    /// A thin tip.
+    Sharp,
+    /// The same everywhere, with a step at the rim.
+    Constant,
+}
+
+impl Falloff {
+    /// The strength at `part` of the way from the middle to the rim: 1 in the middle, 0 from the
+    /// rim on.
+    #[must_use]
+    pub fn at(self, part: f64) -> f64 {
+        let left = 1.0 - part.max(0.0);
+        if left <= 0.0 || left.is_nan() {
+            return 0.0;
+        }
+        match self {
+            Self::Smooth => left * left * (3.0 - 2.0 * left),
+            Self::Sphere => (left * (2.0 - left)).sqrt(),
+            Self::Linear => left,
+            Self::Sharp => left * left,
+            Self::Constant => 1.0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]

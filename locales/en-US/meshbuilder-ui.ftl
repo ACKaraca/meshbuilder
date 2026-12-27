@@ -35,3 +35,6 @@ mb-ui-modifier-up = Apply earlier
 mb-ui-modifier-down = Apply later
 mb-ui-modifier-apply = Make part of the mesh up to here
 mb-ui-modifier-remove = Remove
+mb-ui-sculpt = Sculpt
+mb-ui-soft = Soft reach
+mb-ui-sculpt-done = Stop sculpting

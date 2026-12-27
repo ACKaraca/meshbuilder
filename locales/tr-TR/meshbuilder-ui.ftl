@@ -34,3 +34,6 @@ mb-ui-modifier-up = Daha önce uygula
 mb-ui-modifier-down = Daha sonra uygula
 mb-ui-modifier-apply = Buraya kadar mesh'e işle
 mb-ui-modifier-remove = Kaldır
+mb-ui-sculpt = Heykel fırçası
+mb-ui-soft = Yumuşak etki
+mb-ui-sculpt-done = Yontmayı bitir
