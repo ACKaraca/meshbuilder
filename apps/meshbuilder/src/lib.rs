@@ -9,8 +9,7 @@ use arc_app::product::{
     Entry, Extractor, FileType, PathDialog, PathFilter, PathMode, Product, ProductBuilder,
 };
 use arc_app::shell::{
-    self, CommandLinePanel, InitialView, OutlinerPanel, PropertiesPanel, ShellConfig, ToolItem,
-    ViewportPanel,
+    self, CommandLinePanel, InitialView, ShellConfig, ToolItem, ViewportPanel,
 };
 use arc_base::{Error, Result};
 use arc_command::Clock;
@@ -18,12 +17,15 @@ use arc_doc::package::LockOwner;
 use arc_gpu::extract::Extractor as Extract;
 use arc_ui::{Axis, Binding, Dock, DockLayout, Menu, MenuItem};
 use meshbuilder_commands::mesh::{EXTRUDE, INSET, LOOP, MERGE, SUBDIVIDE};
-use meshbuilder_commands::object::{CREATE, DELETE, DUPLICATE, SET_FIELD};
+use meshbuilder_commands::object::{CREATE, DELETE, DUPLICATE};
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::scene::OBJECT;
 use meshbuilder_ui::interaction::MeshInteraction;
+use meshbuilder_ui::live::Live;
+use meshbuilder_ui::panels::{OutlinerPanel, PropertiesPanel};
 
 pub mod extract;
+pub mod shade;
 
 /// The viewport panel.
 pub const VIEWPORT: &str = "meshbuilder.viewport";
@@ -124,7 +126,11 @@ const EXPORT_FILTER_STL: Message = Message {
     message_id: "mb-app-export-filter-stl",
 };
 
-fn entry(id: &str, label: &Message, make: fn() -> Box<dyn shell::Panel>) -> Entry {
+fn entry(
+    id: &str,
+    label: &Message,
+    make: impl Fn() -> Box<dyn shell::Panel> + Send + Sync + 'static,
+) -> Entry {
     Entry {
         id: id.into(),
         message_id: label.message_id.into(),
@@ -138,6 +144,7 @@ fn entry(id: &str, label: &Message, make: fn() -> Box<dyn shell::Panel>) -> Entr
 /// # Errors
 /// The registries' errors; none occur for this set.
 pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
+    let live = Live::default();
     let mut builder = ProductBuilder::new("meshbuilder", env!("CARGO_PKG_VERSION"))
         .with_types(meshbuilder_commands::types()?)
         .with_commands(meshbuilder_commands::registry()?);
@@ -153,8 +160,9 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
     builder.panel(entry(VIEWPORT, &PANEL_VIEWPORT, || {
         shell::panel(ViewportPanel::new())
     }))?;
-    builder.panel(entry(PROPERTIES, &PANEL_PROPERTIES, || {
-        shell::panel(PropertiesPanel::new(SET_FIELD))
+    let shown = live.clone();
+    builder.panel(entry(PROPERTIES, &PANEL_PROPERTIES, move || {
+        shell::panel(PropertiesPanel::new(shown.clone()))
     }))?;
     builder.panel(entry(OUTLINER, &PANEL_OUTLINER, || {
         shell::panel(OutlinerPanel::default())
@@ -165,11 +173,19 @@ pub fn product(clock: Arc<dyn Clock>, owner: LockOwner) -> Result<Product> {
     builder.extractor(Extractor {
         id: "meshbuilder.scene".into(),
         types: vec![OBJECT.into()],
-        factory: Arc::new(|| -> Extract { shell::extractor(extract::extract) }),
+        factory: Arc::new({
+            let live = live.clone();
+            move || -> Extract {
+                let live = live.clone();
+                shell::extractor(move |snapshot, object, cancel| {
+                    extract::extract(&live, snapshot, object, cancel)
+                })
+            }
+        }),
     })?;
     builder.extraction_dependents(extract::dependents);
     let commands = meshbuilder_commands::registry()?;
-    builder.interaction(move || Box::new(MeshInteraction::new(commands.clone())));
+    builder.interaction(move || Box::new(MeshInteraction::new(commands.clone(), live.clone())));
     let filter = |label: &Message, extension: &str| PathFilter {
         message_id: label.message_id.into(),
         extensions: vec![extension.into()],

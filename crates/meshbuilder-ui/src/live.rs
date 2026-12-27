@@ -1,0 +1,205 @@
+//! What the window shows that is not in the document: the result of a tool before it is
+//! committed, the places of objects during a drag, what is picked, and the form of the tool.
+//!
+//! The controller of the viewport writes it; the extractor of the scene and the panels read it.
+//! It is shared by all tabs: identifiers of objects do not repeat between documents, and only
+//! the tab in front has a form.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use arc_base::{Error, Limits, ObjectId, Result};
+use arc_doc::Snapshot;
+use meshbuilder_model::PolyMesh;
+use meshbuilder_model::operation::Selection;
+use meshbuilder_model::scene::{self, SceneObject};
+use meshbuilder_model::transform::{Matrix, Placement};
+use serde_json::{Map, Value};
+
+use crate::pick::Mode;
+
+/// The object whose components are picked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edited {
+    /// The scene object.
+    pub object: ObjectId,
+    /// What a click picks.
+    pub mode: Mode,
+    /// What is picked.
+    pub picked: Selection,
+}
+
+/// The settings of a tool as a panel shows them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Form {
+    /// The message identifier of the name.
+    pub title: String,
+    /// The JSON Schema of the settings.
+    pub schema: Value,
+    /// The settings.
+    pub settings: Map<String, Value>,
+    /// The tool runs and waits for the pointer or a number; otherwise it is the last one that ran,
+    /// and a changed setting runs it again.
+    pub running: bool,
+    /// Why there is no result.
+    pub problem: Option<Problem>,
+}
+
+/// An error to show: its message identifier and arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Problem {
+    /// The message identifier.
+    pub message: &'static str,
+    /// The arguments.
+    pub args: Vec<(String, arc_base::error::Value)>,
+}
+
+impl From<&Error> for Problem {
+    fn from(error: &Error) -> Self {
+        let args = error.arguments().iter();
+        Self {
+            message: error.message_id(),
+            args: args.map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
+        }
+    }
+}
+
+/// What a panel asks of the tool.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Request {
+    /// Another value of a setting.
+    Set(String, Value),
+    /// The result is taken.
+    Commit,
+    /// The tool ends without a result.
+    Cancel,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    meshes: BTreeMap<ObjectId, Arc<PolyMesh>>,
+    placements: BTreeMap<ObjectId, Placement>,
+    edited: Option<Edited>,
+    form: Option<Form>,
+    requests: Vec<Request>,
+    release: bool,
+}
+
+/// The shared state.
+#[derive(Debug, Clone, Default)]
+pub struct Live(Arc<Mutex<State>>);
+
+impl Live {
+    /// Every method replaces whole values, so the state is sound even after a panic elsewhere.
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Shows `mesh` in place of the mesh object `id`; `None` shows the one of the document.
+    pub fn set_mesh(&self, id: ObjectId, mesh: Option<Arc<PolyMesh>>) {
+        let mut state = self.state();
+        match mesh {
+            Some(mesh) => state.meshes.insert(id, mesh),
+            None => state.meshes.remove(&id),
+        };
+    }
+
+    /// Shows objects at `placements` relative to their parents, and only them.
+    pub fn set_placements(&self, placements: BTreeMap<ObjectId, Placement>) {
+        self.state().placements = placements;
+    }
+
+    /// The object whose components are picked.
+    #[must_use]
+    pub fn edited(&self) -> Option<Edited> {
+        self.state().edited.clone()
+    }
+
+    /// Sets what [`Live::edited`] gives: whether that is a change.
+    pub fn set_edited(&self, edited: Option<Edited>) -> bool {
+        let mut state = self.state();
+        let changed = state.edited != edited;
+        state.edited = edited;
+        changed
+    }
+
+    /// The form of the tool.
+    #[must_use]
+    pub fn form(&self) -> Option<Form> {
+        self.state().form.clone()
+    }
+
+    /// Shows `form`.
+    pub fn set_form(&self, form: Option<Form>) {
+        self.state().form = form;
+    }
+
+    /// Asks the controller for something.
+    pub fn ask(&self, request: Request) {
+        self.state().requests.push(request);
+    }
+
+    /// Asks a panel to take the keyboard from the command line: the answer to a tool was typed
+    /// there, and the next key is meant for the viewport again.
+    pub fn release_keys(&self) {
+        self.state().release = true;
+    }
+
+    /// Whether [`Live::release_keys`] was called since the last call.
+    #[must_use]
+    pub fn take_release(&self) -> bool {
+        std::mem::take(&mut self.state().release)
+    }
+
+    /// What was asked since the last call.
+    pub fn take_requests(&self) -> Vec<Request> {
+        std::mem::take(&mut self.state().requests)
+    }
+
+    /// The matrix from the coordinates of the scene object `id` to those of the scene.
+    ///
+    /// # Errors
+    /// The errors of [`scene::world_matrix`].
+    pub fn world_matrix(&self, snapshot: &Snapshot, id: ObjectId) -> Result<Matrix> {
+        let placements = self.state().placements.clone();
+        if placements.is_empty() {
+            return scene::world_matrix(snapshot, id);
+        }
+        let own = |id: ObjectId| match placements.get(&id) {
+            Some(placement) => Ok(placement.matrix()),
+            None => Ok(SceneObject::of(snapshot, id)?.placement.matrix()),
+        };
+        let mut matrix = own(id)?;
+        for parent in scene::ancestors(snapshot, id)? {
+            matrix = own(parent)?.after(&matrix);
+        }
+        Ok(matrix)
+    }
+
+    /// The mesh to draw of the scene object `id`: the result of the running tool, else the one
+    /// of the document. Modifiers are left out while its components are picked, so what is
+    /// picked is what is drawn.
+    ///
+    /// # Errors
+    /// The errors of [`scene::evaluated`].
+    pub fn mesh(
+        &self,
+        snapshot: &Snapshot,
+        id: ObjectId,
+        limits: &Limits,
+    ) -> Result<Option<Arc<PolyMesh>>> {
+        let Some(mesh) = SceneObject::of(snapshot, id)?.mesh else {
+            return Ok(None);
+        };
+        let (shown, edited) = {
+            let state = self.state();
+            let edited = state.edited.as_ref().is_some_and(|e| e.object == id);
+            (state.meshes.get(&mesh).cloned(), edited)
+        };
+        match shown {
+            Some(mesh) => Ok(Some(mesh)),
+            None if edited => Ok(scene::mesh_of(snapshot, id, limits)?.map(Arc::new)),
+            None => Ok(scene::evaluated(snapshot, id, limits)?.map(Arc::new)),
+        }
+    }
+}

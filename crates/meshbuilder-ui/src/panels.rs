@@ -1,0 +1,327 @@
+//! The panels of the window: the tree of the scene and the properties of what is selected.
+
+use std::collections::BTreeMap;
+
+use arc_app::application::TabId;
+use arc_app::commands::SELECT_SET;
+use arc_app::shell::{Action, Panel, PanelContext};
+use arc_base::ObjectId;
+use arc_doc::Snapshot;
+use arc_ui::controls::{empty_state, primary_button, section_header};
+use arc_ui::egui::{self, Key, ScrollArea, Ui};
+use arc_ui::{Intent, LineAction, TreeCommands, TreeItem, TreeSource, TreeView};
+use arc_ui::{matches_filter, resolve};
+use meshbuilder_commands::object::{PARENT, SET_FIELD};
+use meshbuilder_model::scene::{self, SceneObject};
+use serde_json::{Value, json};
+
+use crate::form::{Fields, Number, Unit, label, row, vector};
+use crate::live::{Live, Request};
+
+struct Message {
+    message_id: &'static str,
+}
+
+const TAKE: Message = Message {
+    message_id: "mb-ui-take",
+};
+const LEAVE: Message = Message {
+    message_id: "mb-ui-leave",
+};
+const OBJECT_SECTION: Message = Message {
+    message_id: "mb-ui-section-object",
+};
+const NOTHING: Message = Message {
+    message_id: "mb-ui-nothing-selected",
+};
+const NOTHING_HINT: Message = Message {
+    message_id: "mb-ui-nothing-selected-hint",
+};
+
+/// The commands the tree names; [`carried_out`] turns all but the first into ours.
+const RENAME: &str = "tree.rename";
+const VISIBLE: &str = "tree.visible";
+const LOCKED: &str = "tree.locked";
+const MOVE_TO: &str = "tree.move";
+
+/// The scene objects below each object, by name.
+struct Tree<'a> {
+    children: BTreeMap<Option<ObjectId>, Vec<(ObjectId, SceneObject)>>,
+    selection: &'a [ObjectId],
+    language: &'a str,
+}
+
+impl<'a> Tree<'a> {
+    // shortcut: read again for every frame, keep it by revision when scenes with thousands of
+    // objects slow the window down.
+    fn new(snapshot: &Snapshot, selection: &'a [ObjectId], language: &'a str) -> Self {
+        let mut children: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (id, parent) in scene::objects(snapshot).unwrap_or_default() {
+            if let Ok(object) = SceneObject::of(snapshot, id) {
+                children.entry(parent).or_default().push((id, object));
+            }
+        }
+        for list in children.values_mut() {
+            list.sort_by_cached_key(|(_, object)| arc_ui::fold_case(&object.name, language));
+        }
+        Self {
+            children,
+            selection,
+            language,
+        }
+    }
+
+    /// Whether `id` or something below it matches.
+    fn matches(&self, id: ObjectId, name: &str, filter: &str, depth: usize) -> bool {
+        matches_filter(name, filter, self.language)
+            || depth < scene::MAX_DEPTH
+                && self
+                    .children
+                    .get(&Some(id))
+                    .into_iter()
+                    .flatten()
+                    .any(|(id, object)| self.matches(*id, &object.name, filter, depth + 1))
+    }
+
+    fn shown<'s>(
+        &'s self,
+        parent: Option<ObjectId>,
+        filter: &'s str,
+    ) -> impl Iterator<Item = &'s (ObjectId, SceneObject)> {
+        let list = self.children.get(&parent).into_iter().flatten();
+        list.filter(move |(id, object)| self.matches(*id, &object.name, filter, 0))
+    }
+}
+
+impl TreeSource for Tree<'_> {
+    fn child_count(&self, parent: Option<ObjectId>, filter: &str) -> usize {
+        self.shown(parent, filter).count()
+    }
+
+    fn child(&self, parent: Option<ObjectId>, index: usize, filter: &str) -> Option<TreeItem> {
+        let (id, object) = self.shown(parent, filter).nth(index)?;
+        Some(TreeItem {
+            id: *id,
+            label: object.name.clone(),
+            has_children: self.children.contains_key(&Some(*id)),
+            selected: self.selection.contains(id),
+            visible: Some(!object.hidden),
+            locked: Some(object.locked),
+        })
+    }
+
+    fn index_of(&self, parent: Option<ObjectId>, id: ObjectId, filter: &str) -> Option<usize> {
+        self.shown(parent, filter).position(|(i, _)| *i == id)
+    }
+}
+
+/// The intents of the tree as commands of the document.
+fn carried_out(intent: Intent) -> Vec<Action> {
+    let get = |name: &str| intent.params.get(name).cloned().unwrap_or_default();
+    let set = |objects: Value, field: &str, value: Value| {
+        let intent = Intent::new(SET_FIELD)
+            .with("objects", objects)
+            .with("field", field)
+            .with("value", value);
+        vec![Action::Start(intent)]
+    };
+    let on = |name: &str| get(name).as_bool().unwrap_or_default();
+    match intent.command.as_str() {
+        RENAME => set(json!([get("object")]), "name", get("name")),
+        VISIBLE => set(get("objects"), "hidden", (!on("visible")).into()),
+        LOCKED => set(get("objects"), "locked", on("locked").into()),
+        MOVE_TO => {
+            let objects = get("objects");
+            let objects = objects.as_array().cloned().unwrap_or_default();
+            let each = objects.into_iter().map(|id| {
+                let intent = Intent::new(PARENT).with("id", id);
+                Action::Start(intent.with("parent", get("parent")))
+            });
+            each.collect()
+        }
+        _ => vec![Action::Intent(intent)],
+    }
+}
+
+/// The tree of the scene.
+pub struct OutlinerPanel {
+    trees: BTreeMap<TabId, TreeView>,
+    commands: TreeCommands,
+}
+
+impl Default for OutlinerPanel {
+    fn default() -> Self {
+        Self {
+            trees: BTreeMap::new(),
+            commands: TreeCommands {
+                select: SELECT_SET.into(),
+                rename: RENAME.into(),
+                set_visible: VISIBLE.into(),
+                set_locked: LOCKED.into(),
+                move_to: MOVE_TO.into(),
+            },
+        }
+    }
+}
+
+impl Panel for OutlinerPanel {
+    fn show(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
+        let (Some(view), Some(id)) = (cx.view.as_deref(), cx.tab) else {
+            return;
+        };
+        let Ok(tab) = cx.app.tab(id) else {
+            return;
+        };
+        let snapshot = tab.document().snapshot();
+        let source = Tree::new(&snapshot, view.selection(), cx.language);
+        let tree = self.trees.entry(id).or_default();
+        if let Some(intent) = tree.show(ui, &source, &self.commands, cx.localize) {
+            cx.actions.extend(carried_out(intent));
+        }
+    }
+}
+
+/// The properties of the selected object and the settings of the tool.
+pub struct PropertiesPanel {
+    live: Live,
+    /// The name being typed and the object it is for.
+    name: Option<(ObjectId, String)>,
+}
+
+/// An edit of a field of `object`.
+fn set(object: ObjectId, field: &str, value: Value) -> Action {
+    let intent = Intent::new(SET_FIELD)
+        .with("objects", vec![object.to_string()])
+        .with("field", field)
+        .with("value", value);
+    Action::Line(LineAction::Invoke(intent))
+}
+
+impl PropertiesPanel {
+    /// The panel that shows the form of `live`.
+    #[must_use]
+    pub fn new(live: Live) -> Self {
+        Self { live, name: None }
+    }
+
+    /// The settings of the running tool, or of the last one.
+    fn tool(&self, ui: &mut Ui, cx: &PanelContext<'_>) {
+        let Some(form) = self.live.form() else {
+            return;
+        };
+        section_header(ui, &resolve(cx.localize, &form.title, &[]), None);
+        ui.push_id("tool", |ui| {
+            let fields = Fields::of(cx, true);
+            if let Some((name, value)) = fields.show(ui, &form.schema, &form.settings) {
+                self.live.ask(Request::Set(name, value));
+            }
+            if let Some(problem) = &form.problem {
+                let args = problem.args.iter();
+                let args: Vec<_> = args.map(|(k, v)| (k.as_str(), v.clone())).collect();
+                let text = resolve(cx.localize, problem.message, &args);
+                ui.colored_label(cx.colors.error, text);
+            }
+            if form.running {
+                ui.horizontal(|ui| {
+                    let take = resolve(cx.localize, TAKE.message_id, &[]);
+                    if ui.add(primary_button(take)).clicked() {
+                        self.live.ask(Request::Commit);
+                    }
+                    if ui.button(resolve(cx.localize, LEAVE.message_id, &[])).clicked() {
+                        self.live.ask(Request::Cancel);
+                    }
+                });
+            }
+        });
+        ui.separator();
+    }
+
+    /// The name, the switches and the placement.
+    fn object(
+        &mut self,
+        ui: &mut Ui,
+        cx: &mut PanelContext<'_>,
+        id: ObjectId,
+        object: &SceneObject,
+    ) {
+        section_header(ui, &resolve(cx.localize, OBJECT_SECTION.message_id, &[]), None);
+        let separator = arc_ui::decimal_separator(cx.language);
+        let text = |name: &str| label(cx.localize, name);
+        let draft = self.name.take().filter(|(of, _)| *of == id);
+        let mut name = draft.map_or_else(|| object.name.clone(), |(_, name)| name);
+        let response = row(ui, &text("name"), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY))
+        });
+        if response.lost_focus() && !ui.input(|i| i.key_pressed(Key::Escape)) {
+            if name.trim() != object.name && !name.trim().is_empty() {
+                cx.actions.push(set(id, "name", name.trim().into()));
+            }
+        } else if response.has_focus() {
+            self.name = Some((id, name));
+        }
+        for (field, on) in [("hidden", object.hidden), ("locked", object.locked)] {
+            let mut now = on;
+            if row(ui, &text(field), |ui| ui.checkbox(&mut now, "").changed()) {
+                cx.actions.push(set(id, field, now.into()));
+            }
+        }
+        let place = &object.placement;
+        let at = [place.translation.x, place.translation.y, place.translation.z];
+        let shown = text("position");
+        let new = row(ui, &shown, |ui| {
+            vector(ui, &shown, at, Number::of(Unit::Length), separator, false)
+        });
+        if let Some(new) = new {
+            cx.actions.push(set(id, "translation", json!(new)));
+        }
+        let parts = [
+            ("rotation", Unit::Angle, place.rotation),
+            ("scale", Unit::Plain, place.scale),
+        ];
+        for (field, unit, value) in parts {
+            let now = [value.x, value.y, value.z];
+            let shown = text(field);
+            let new = row(ui, &shown, |ui| {
+                vector(ui, &shown, now, Number::of(unit), separator, false)
+            });
+            let axes = ["x", "y", "z"].iter().zip(now.iter().zip(new.iter().flatten()));
+            for (axis, (old, new)) in axes {
+                if old.to_bits() != new.to_bits() {
+                    cx.actions.push(set(id, &format!("{field}_{axis}"), (*new).into()));
+                }
+            }
+        }
+    }
+}
+
+impl Panel for PropertiesPanel {
+    fn show(&mut self, ui: &mut Ui, cx: &mut PanelContext<'_>) {
+        let (Some(view), Some(tab)) = (cx.view.as_deref(), cx.tab) else {
+            return;
+        };
+        let Ok(tab) = cx.app.tab(tab) else {
+            return;
+        };
+        if self.live.take_release()
+            && let Some(field) = ui.memory(|m| m.focused())
+        {
+            ui.memory_mut(|m| m.surrender_focus(field));
+        }
+        let selected = view.selection().last().copied();
+        let snapshot = tab.document().snapshot();
+        ScrollArea::vertical()
+            .id_salt("properties")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+            self.tool(ui, cx);
+            let object = selected.and_then(|id| Some((id, SceneObject::of(&snapshot, id).ok()?)));
+            let Some((id, object)) = object else {
+                let text = |message: &Message| resolve(cx.localize, message.message_id, &[]);
+                empty_state(ui, &text(&NOTHING), text(&NOTHING_HINT));
+                return;
+            };
+            ui.push_id(id, |ui| self.object(ui, cx, id, &object));
+        });
+    }
+}
+

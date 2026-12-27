@@ -9,7 +9,7 @@ use arc_base::{Limits, ObjectId, Result};
 use arc_doc::Snapshot;
 use arc_geom::view::{Projection, ViewFrame};
 use arc_mesh::{MeshBvh, Ray, TriMesh};
-use meshbuilder_model::scene::{self, OBJECT};
+use meshbuilder_model::scene::{self, OBJECT, SceneObject};
 use meshbuilder_model::{ComponentId, PolyMesh};
 
 /// How far from the pointer a vertex or an edge is still picked, in pixels.
@@ -104,13 +104,13 @@ impl Pointer {
 }
 
 /// A mesh of the scene where it stands.
+#[derive(Debug)]
 pub(crate) struct Placed {
     pub(crate) object: ObjectId,
     pub(crate) mesh: PolyMesh,
     pub(crate) points: Vec<Point3>,
     /// The placement turns the faces inside out.
     pub(crate) mirrored: bool,
-    triangles: TriMesh,
 }
 
 impl Placed {
@@ -124,33 +124,109 @@ impl Placed {
     }
 }
 
-/// The meshes of the scene.
-// shortcut: every pick reads and places the whole scene, keep it per revision when picking in
-// large scenes takes longer than a frame.
-pub(crate) fn placed(snapshot: &Snapshot) -> Result<Vec<Placed>> {
-    let limits = Limits::DEFAULT;
-    let mut out = Vec::new();
-    for (_, object) in snapshot.iter_type(OBJECT)? {
-        let Some(mesh) = scene::mesh_of(snapshot, object.id, &limits)? else {
-            continue;
-        };
-        let matrix = scene::world_matrix(snapshot, object.id)?;
-        let triangles = mesh.to_triangles(&matrix, &limits)?;
-        if triangles.triangle_count() > 0 {
-            out.push(Placed {
-                object: object.id,
-                mirrored: matrix.is_mirrored(),
-                points: mesh
-                    .vertices()
-                    .iter()
-                    .map(|(_, p)| matrix.point(p))
-                    .collect(),
-                mesh,
-                triangles,
-            });
+/// The visible meshes of a document, prepared for picking.
+#[derive(Debug, Default)]
+pub struct Scene {
+    meshes: Vec<(Placed, TriMesh)>,
+}
+
+/// The search trees over the faces of a [`Scene`].
+// shortcut: built for every click, keep them when `arc-mesh` has a tree that owns its mesh.
+struct Trees<'a>(Vec<(&'a Placed, MeshBvh<'a>)>);
+
+impl<'a> Trees<'a> {
+    /// The first face `ray` meets: the distance, its mesh and the triangle.
+    fn first(&self, ray: &Ray) -> Result<Option<(f64, &'a Placed, u32)>> {
+        let mut best: Option<(f64, &Placed, u32)> = None;
+        for (placed, tree) in &self.0 {
+            if let Some(hit) = tree.first_hit(ray)?
+                && best.is_none_or(|(distance, _, _)| hit.distance < distance)
+            {
+                best = Some((hit.distance, *placed, hit.triangle));
+            }
         }
+        Ok(best)
     }
-    Ok(out)
+}
+
+impl Scene {
+    /// The meshes of `snapshot`. An object that cannot be read is not drawn either, so it is left
+    /// out.
+    ///
+    /// # Errors
+    /// `doc.type.*` when the types are not registered.
+    pub fn read(snapshot: &Snapshot) -> Result<Self> {
+        let objects = snapshot.iter_type(OBJECT)?;
+        let meshes = objects.filter_map(|(_, object)| place(snapshot, object.id).ok()?);
+        Ok(Self {
+            meshes: meshes.collect(),
+        })
+    }
+
+    pub(crate) fn placed(&self) -> impl Iterator<Item = &Placed> {
+        self.meshes.iter().map(|(placed, _)| placed)
+    }
+
+    fn trees(&self) -> Result<Trees<'_>> {
+        let meshes = self.meshes.iter();
+        meshes
+            .map(|(placed, mesh)| Ok((placed, MeshBvh::build(mesh, &Limits::DEFAULT)?)))
+            .collect::<Result<_>>()
+            .map(Trees)
+    }
+
+    /// The vertex nearest to the pointer on the screen, less those that `skip` names.
+    pub(crate) fn vertex_near(
+        &self,
+        pointer: &Pointer,
+        skip: impl Fn(ObjectId, ComponentId) -> bool,
+    ) -> Option<Point3> {
+        let every = self.placed().flat_map(|p| {
+            let found = near(pointer, p, Mode::Vertex).into_iter();
+            found.map(|(distance, at, component)| (distance, at, p.object, component))
+        });
+        every
+            .filter(|(_, _, object, component)| {
+                matches!(component, Component::Vertex(id) if !skip(*object, *id))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, at, ..)| at)
+    }
+
+    /// The place on the first face under the pointer.
+    ///
+    /// # Errors
+    /// The errors of `arc-mesh`.
+    pub fn surface(&self, pointer: &Pointer) -> Result<Option<(ObjectId, Point3)>> {
+        let Some((start, direction, _)) = pointer.sight(&pointer.at) else {
+            return Ok(None);
+        };
+        let hit = self.trees()?.first(&Ray::new(start, direction)?)?;
+        Ok(hit.map(|(distance, placed, _)| (placed.object, start + direction * distance)))
+    }
+}
+
+fn place(snapshot: &Snapshot, id: ObjectId) -> Result<Option<(Placed, TriMesh)>> {
+    let limits = Limits::DEFAULT;
+    if !scene::is_visible(snapshot, id)? || SceneObject::of(snapshot, id)?.locked {
+        return Ok(None);
+    }
+    let Some(mesh) = scene::mesh_of(snapshot, id, &limits)? else {
+        return Ok(None);
+    };
+    let matrix = scene::world_matrix(snapshot, id)?;
+    let triangles = mesh.to_triangles(&matrix, &limits)?;
+    if triangles.triangle_count() == 0 {
+        return Ok(None);
+    }
+    let points = mesh.vertices().iter().map(|(_, p)| matrix.point(p));
+    let placed = Placed {
+        object: id,
+        mirrored: matrix.is_mirrored(),
+        points: points.collect(),
+        mesh,
+    };
+    Ok(Some((placed, triangles)))
 }
 
 /// The nearest place to the origin of the screen segment `a`-`b`: its distance and its part of
@@ -226,9 +302,9 @@ fn near(pointer: &Pointer, placed: &Placed, mode: Mode) -> Vec<(f64, Point3, Com
 /// one is given. [`Mode::Object`] picks nothing.
 ///
 /// # Errors
-/// The errors of the model and of `arc-mesh` for an object that cannot be read or placed.
+/// The errors of `arc-mesh`.
 pub fn pick(
-    snapshot: &Snapshot,
+    scene: &Scene,
     pointer: &Pointer,
     mode: Mode,
     only: Option<ObjectId>,
@@ -236,35 +312,21 @@ pub fn pick(
     if mode == Mode::Object {
         return Ok(None);
     }
-    let scene = placed(snapshot)?;
-    let trees = scene
-        .iter()
-        .map(|p| Ok((p, MeshBvh::build(&p.triangles, &Limits::DEFAULT)?)))
-        .collect::<Result<Vec<_>>>()?;
-    let first = |ray: &Ray| -> Result<Option<(f64, &Placed, u32)>> {
-        let mut best: Option<(f64, &Placed, u32)> = None;
-        for (placed, tree) in &trees {
-            if let Some(hit) = tree.first_hit(ray)?
-                && best.is_none_or(|(distance, _, _)| hit.distance < distance)
-            {
-                best = Some((hit.distance, placed, hit.triangle));
-            }
-        }
-        Ok(best)
-    };
     let wanted = |object: ObjectId| only.is_none_or(|o| o == object);
     if mode == Mode::Face {
         let Some((start, direction, _)) = pointer.sight(&pointer.at) else {
             return Ok(None);
         };
-        return Ok(first(&Ray::new(start, direction)?)?
+        return Ok(scene
+            .trees()?
+            .first(&Ray::new(start, direction)?)?
             .filter(|(_, placed, _)| wanted(placed.object))
             .and_then(|(_, placed, triangle)| {
                 Some((placed.object, Component::Face(placed.face_of(triangle)?)))
             }));
     }
     let mut found: Vec<_> = scene
-        .iter()
+        .placed()
         .filter(|p| wanted(p.object))
         .flat_map(|p| {
             near(pointer, p, mode)
@@ -273,11 +335,16 @@ pub fn pick(
         })
         .collect();
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let trees = scene.trees()?;
     for (_, point, component) in found {
         let Some((start, direction, distance)) = pointer.sight(&point) else {
             continue;
         };
-        if first(&Ray::new(start, direction)?)?
+        if trees
+            .first(&Ray::new(start, direction)?)?
             .is_none_or(|(hit, _, _)| hit >= distance * (1.0 - TOUCH))
         {
             return Ok(Some(component));

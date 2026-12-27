@@ -1,51 +1,52 @@
 //! The controller of the viewport and the command line.
 //!
 //! The options strip and the keys `1` to `4` choose what a click picks: objects, vertices, edges
-//! or faces. The picked components belong to one object, which is the selected one, and a face
-//! command that names neither an object nor components acts on them. A drag over the picture picks
-//! a [region](crate::region). Handles in the middle of what is picked, or of the selected objects,
-//! move it: the drag shows the edges where they will be, and its release runs one move command.
+//! or faces. The picked components belong to one object, which is the selected one. A drag over
+//! the picture picks a [region](crate::region).
+//!
+//! A tool of a button, a menu or a key starts on what is picked and shows its result at once
+//! ([`session`](crate::session)): the pointer, typed numbers and the settings panel change it, a
+//! click or Enter takes it, and Escape or the secondary button leaves everything as it was. The
+//! handles in the middle of what is picked do the same for moving, turning and scaling.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, absolute};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use arc_app::commands::{SELECT_CLEAR, SELECT_SET};
-use arc_app::shell::{Interaction, InteractionContext, InteractionOutput, KeyInput, KeyReply};
-use arc_base::math::{Point3, Vector3};
-use arc_base::{Error, Limits, ObjectId, Result};
-use arc_command::error::codes::PATH_IO;
-use arc_command::line::parse_line;
-use arc_command::{
-    CommandLine, Invocation, Invoker, LineStep, Outcome, Registry, Roots, Submitted, Target,
+use arc_app::shell::{
+    ContextEntry, Interaction, InteractionContext, InteractionOutput, KeyInput, KeyReply,
+    ViewRequest,
 };
-use arc_doc::{Document, Snapshot};
+use arc_base::math::Point3;
+use arc_base::{ObjectId, Result};
+use arc_command::line::parse_line;
+use arc_command::prompt::{Accept, Prompt};
+use arc_command::{CommandLine, LineStep, Outcome, Registry, Submitted, Target};
+use arc_doc::Snapshot;
 use arc_geom::view::{Projection, ViewFrame};
-use arc_ui::egui::PointerButton;
+use arc_ui::egui::{CursorIcon, PointerButton};
 use arc_ui::hooks::OverlayColor;
 use arc_ui::{
     DynamicEvent, Intent, LineAction, LineStatus, OptionControl, PointerEvent, PointerKind,
     ProductOverlay, PromptControls,
 };
-use meshbuilder_commands::mesh::{DELETE_COMPONENTS, EXTRUDE, INSET, LOOP, MERGE, MOVE, SUBDIVIDE};
-use meshbuilder_commands::object::{DELETE, MOVE_OBJECTS};
+use meshbuilder_commands::tool::Tool;
+use meshbuilder_commands::tools::tools;
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
-use meshbuilder_model::{ComponentId, scene};
+use meshbuilder_model::operation::Selection;
+use meshbuilder_model::scene::SceneObject;
 use serde_json::{Map, Value};
 
-use crate::error::codes;
-use crate::gizmo::{self, Handle, mark};
-use crate::pick::{Component, Mode, Pointer, pick};
+use crate::focus::{self, Focus, WORLD, converted, mesh_of, of_components, of_objects};
+use crate::gizmo::{AXES, Gizmo, Handle, Verb};
+use crate::live::{Edited, Live};
+use crate::pick::{Component, Mode, Pointer, Scene, pick};
 use crate::region::{Region, pick_region};
+use crate::session::{Hold, Session, Snap, Subject};
+use crate::shortcuts;
+use crate::tooling::Last;
 
 /// A press that stays within this many pixels is a click and moves nothing.
 const DRAG_THRESHOLD: f64 = 4.0;
-
-/// The most edges a drag shows; the rest moves without being shown.
-const MAX_DRAGGED_EDGES: usize = 20_000;
-
-/// The mark of a picked vertex and its size in points.
-const VERTEX_MARK: (&str, f32) = ("\u{25cf}", 14.0);
 
 struct Message {
     message_id: &'static str,
@@ -87,37 +88,93 @@ const MODES: [(Mode, &str, char, Message); 4] = [
     ),
 ];
 
-/// The components picked on one object; never empty.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Picked {
-    object: ObjectId,
-    components: BTreeSet<Component>,
-}
+/// What the handles do: the text that chooses it and its label.
+const VERBS: [(Verb, &str, Message); 3] = [
+    (
+        Verb::Move,
+        "handles.move",
+        Message {
+            message_id: "mb-ui-handles-move",
+        },
+    ),
+    (
+        Verb::Rotate,
+        "handles.rotate",
+        Message {
+            message_id: "mb-ui-handles-rotate",
+        },
+    ),
+    (
+        Verb::Scale,
+        "handles.scale",
+        Message {
+            message_id: "mb-ui-handles-scale",
+        },
+    ),
+];
 
-/// What is shown of the picked components or, in object mode, of the selected objects.
-#[derive(Debug)]
-struct Shown {
-    /// The revision it was made from.
-    revision: u64,
-    /// The object of the components, or the selected ones.
-    objects: Vec<ObjectId>,
-    highlight: Vec<ProductOverlay>,
-    /// The picked vertices and those of the picked edges and faces, where they stand.
-    vertices: BTreeMap<ComponentId, Point3>,
-    /// Where the origins of the selected objects stand; empty in the component modes.
-    origins: Vec<Point3>,
-}
+/// How a drag snaps: the text that switches it and its label.
+const SNAPS: [(Snap, &str, Message); 2] = [
+    (
+        Snap::Step,
+        "snap.step",
+        Message {
+            message_id: "mb-ui-snap-step",
+        },
+    ),
+    (
+        Snap::Vertex,
+        "snap.vertex",
+        Message {
+            message_id: "mb-ui-snap-vertex",
+        },
+    ),
+];
 
-impl Shown {
-    /// The middle of the vertices or of the origins.
-    fn center(&self) -> Point3 {
-        let points = self.vertices.values().chain(&self.origins);
-        let sum: Vector3 = points.map(|p| p.coords).sum();
-        #[allow(clippy::cast_precision_loss, reason = "a count of points")]
-        let count = (self.vertices.len() + self.origins.len()).max(1) as f64;
-        Point3::from(sum / count)
-    }
-}
+/// The option that puts the handles along the axes of the object.
+const OWN_AXES: (&str, Message) = (
+    "axes.own",
+    Message {
+        message_id: "mb-ui-axes-own",
+    },
+);
+
+/// The options that hold a running drag to an axis, and those that end it.
+const HOLDS: [(&str, Message); 3] = [
+    (
+        "hold.x",
+        Message {
+            message_id: "mb-ui-hold-x",
+        },
+    ),
+    (
+        "hold.y",
+        Message {
+            message_id: "mb-ui-hold-y",
+        },
+    ),
+    (
+        "hold.z",
+        Message {
+            message_id: "mb-ui-hold-z",
+        },
+    ),
+];
+const TAKE: (&str, Message) = (
+    "tool.take",
+    Message {
+        message_id: "mb-ui-take",
+    },
+);
+const LEAVE: (&str, Message) = (
+    "tool.leave",
+    Message {
+        message_id: "mb-ui-leave",
+    },
+);
+const PROMPT: Message = Message {
+    message_id: "mb-ui-prompt",
+};
 
 /// A rectangle being dragged in a component mode: the pixels and the places of its corners.
 #[derive(Debug)]
@@ -128,194 +185,393 @@ struct Band {
     drawn: bool,
 }
 
-/// A drag of a handle.
-#[derive(Debug)]
-struct Drag {
-    handle: Handle,
-    /// The pixel of the press; `None` once the pointer went farther than a click.
-    press: Option<[f64; 2]>,
-    /// Where the pointer took the handle and where it is now, both from the middle.
-    from: Vector3,
-    to: Vector3,
-    /// The edges at the moving vertices: their ends and which of them move.
-    edges: Vec<[(Point3, bool); 2]>,
-}
+/// What a [`Focus`] was made from: the revision, the mode, the objects and the count of picks.
+type Stamp = (u64, Mode, Vec<ObjectId>, u64);
 
 /// The controller of one tab.
 #[derive(Debug)]
 pub struct MeshInteraction {
-    registry: Registry,
+    pub(crate) registry: Registry,
+    pub(crate) tools: Vec<Tool>,
+    pub(crate) live: Live,
     line: CommandLine,
-    mode: Mode,
-    picked: Option<Picked>,
-    /// What is shown of `picked`; `None` when `picked` changed.
-    shown: Option<Shown>,
-    drag: Option<Drag>,
+    pub(crate) mode: Mode,
+    /// The object whose components are picked; `None` in object mode.
+    pub(crate) object: Option<ObjectId>,
+    pub(crate) picked: Selection,
+    /// Counts the changes of `picked`.
+    picks: u64,
+    /// The picks that were last drawn: the revision and `picks`.
+    pub(crate) shown_picks: Option<(u64, u64)>,
+    /// What is picked and where; the stamp says from what it was made.
+    focus: Option<(Stamp, Option<Focus>)>,
+    /// The meshes at a revision, for picking.
+    scene: Option<(u64, Scene)>,
+    pub(crate) session: Option<Session>,
+    pub(crate) last: Option<Last>,
+    /// The running tool has to be shown again.
+    pub(crate) dirty: bool,
+    /// A click took the result; it is committed at the end of the frame.
+    take: bool,
+    /// A handle was pressed: its drag starts at the end of the frame.
+    pressed: Option<([f64; 2], Handle)>,
+    pub(crate) pointer: Option<Pointer>,
+    hot: Option<Handle>,
     band: Option<Band>,
-    /// The last press was on a handle or drew a rectangle, so the click that may follow is not a pick.
+    /// The last press belonged to a tool, a handle or a rectangle, so the click that may follow
+    /// is not a pick.
     grabbed: bool,
     /// The height of the viewport in pixels, known from the first pointer event on.
     height: Option<f64>,
-    /// The handles, or what a drag shows.
-    handles: Vec<ProductOverlay>,
-    /// The command line held text in the last frame, and in this one so far: digits belong to it.
+    /// The next tool was started with a key over the viewport: the pointer has the value at once.
+    over_view: bool,
+    /// The command of the key, started at the end of the frame.
+    next: Option<Intent>,
+    handles: Verb,
+    pub(crate) snap: Snap,
+    pub(crate) own_axes: bool,
+    overlays: Vec<ProductOverlay>,
+    /// The command line held text in the last frame, and in this one so far: keys belong to it.
     typing: [bool; 2],
+    pub(crate) view: Option<ViewRequest>,
     /// The files read and written, shown above the command line.
-    files: Vec<String>,
+    pub(crate) files: Vec<String>,
 }
 
 impl MeshInteraction {
-    /// A controller in object mode that runs the commands of `registry`.
+    /// A controller in object mode that runs the commands of `registry` and shows what is not in
+    /// the document through `live`.
     #[must_use]
-    pub fn new(registry: Registry) -> Self {
+    pub fn new(registry: Registry, live: Live) -> Self {
         Self {
             registry,
+            tools: tools(),
+            live,
             line: CommandLine::new(),
             mode: Mode::Object,
-            picked: None,
-            shown: None,
-            drag: None,
+            object: None,
+            picked: Selection::default(),
+            picks: 0,
+            shown_picks: None,
+            focus: None,
+            scene: None,
+            session: None,
+            last: None,
+            dirty: false,
+            take: false,
+            pressed: None,
+            pointer: None,
+            hot: None,
             band: None,
             grabbed: false,
             height: None,
-            handles: Vec::new(),
+            over_view: false,
+            next: None,
+            handles: Verb::Move,
+            snap: Snap::Off,
+            own_axes: false,
+            overlays: Vec::new(),
             typing: [false; 2],
+            view: None,
             files: Vec::new(),
         }
     }
 
-    fn set_picked(&mut self, picked: Option<Picked>) {
-        self.picked = picked.filter(|p| !p.components.is_empty());
-        self.shown = None;
-        self.drag = None;
+    pub(crate) fn set_picked(&mut self, object: Option<ObjectId>, picked: Selection) {
+        self.object = object;
+        self.picked = picked;
+        self.picks = self.picks.wrapping_add(1);
     }
 
-    /// Ends a drag or a rectangle without a result: whether there was one.
-    fn abandon(&mut self) -> bool {
-        let band = self.band.take().is_some_and(|b| b.drawn);
-        self.drag.take().is_some() || band
+    /// Changes what a click picks; what is picked becomes the components of the new kind there.
+    pub(crate) fn set_mode(&mut self, cx: &InteractionContext<'_>, mode: Mode) {
+        self.cancel(cx);
+        self.band = None;
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        let mesh = |object| Some((object, mesh_of(&cx.document().ok()?.snapshot(), object)?));
+        let picked = match self.object.and_then(mesh) {
+            Some((object, mesh)) if mode != Mode::Object => {
+                (Some(object), converted(&mesh, &self.picked, mode))
+            }
+            _ => (None, Selection::default()),
+        };
+        self.set_picked(picked.0, picked.1);
     }
 
     /// Takes the pick of `hit`: it replaces what is picked, adds to it or toggles.
     fn take(&mut self, hit: Option<(ObjectId, Vec<Component>)>, add: bool, toggle: bool) {
         let extend = add || toggle;
-        let Some((object, picked)) = hit else {
+        let Some((object, components)) = hit else {
             if !extend {
-                self.set_picked(None);
+                self.set_picked(self.object, Selection::default());
             }
             return;
         };
-        let mut components = self
-            .picked
-            .take()
-            .filter(|p| extend && p.object == object)
-            .map(|p| p.components)
-            .unwrap_or_default();
-        for component in picked {
-            if !components.insert(component) && toggle {
-                components.remove(&component);
+        let mut picked = if extend && self.object == Some(object) {
+            std::mem::take(&mut self.picked)
+        } else {
+            Selection::default()
+        };
+        fn put<T: Ord>(set: &mut BTreeSet<T>, item: T, toggle: bool) {
+            if !(toggle && set.remove(&item)) {
+                set.insert(item);
             }
         }
-        self.set_picked(Some(Picked { object, components }));
+        for component in components {
+            match component {
+                Component::Vertex(id) => put(&mut picked.vertices, id, toggle),
+                Component::Edge(ends) => put(&mut picked.edges, ends, toggle),
+                Component::Face(id) => put(&mut picked.faces, id, toggle),
+            }
+        }
+        self.set_picked(Some(object), picked);
     }
 
-    /// Brings what is shown up to the document and the selection.
+    /// Takes the pick of `hit` and selects its object.
+    fn pick(
+        &mut self,
+        cx: &InteractionContext<'_>,
+        hit: Option<(ObjectId, Vec<Component>)>,
+        add: bool,
+        toggle: bool,
+    ) {
+        let object = hit.as_ref().map(|(object, _)| *object);
+        self.take(hit, add, toggle);
+        if let Some(object) = object
+            && cx.selection() != [object]
+        {
+            let objects = vec![object.to_string()];
+            cx.ask(Intent::new(SELECT_SET).with("objects", objects));
+        }
+    }
+
+    /// The meshes of the document, prepared for picking.
+    // shortcut: one change prepares every mesh again, keep those that did not change when large
+    // scenes make the first pick after an edit slow.
+    fn scene(&mut self, snapshot: &Snapshot) -> &Scene {
+        let revision = snapshot.revision();
+        let old = self.scene.take().filter(|(of, _)| *of == revision);
+        let (_, scene) = self.scene.insert(
+            // An object that cannot be read is not drawn either: there is nothing to pick.
+            old.unwrap_or_else(|| (revision, Scene::read(snapshot).unwrap_or_default())),
+        );
+        scene
+    }
+
+    /// Brings the picks up to the document and the selection, and finds their place.
     fn refresh(&mut self, cx: &InteractionContext<'_>) {
         let Ok(document) = cx.document() else {
             return;
         };
         let snapshot = document.snapshot();
-        if self.mode == Mode::Object {
-            let current = |s: &Shown| {
-                s.revision == snapshot.revision() && s.objects.as_slice() == cx.selection()
+        if self.mode != Mode::Object && self.session.is_none() {
+            let one = match cx.selection() {
+                [one] => Some(*one),
+                _ => None,
             };
-            if !self.shown.as_ref().is_some_and(current) {
-                self.drag = None;
-                // Something selected that has no place, such as a mesh, gets no handles.
-                self.shown = origins(&snapshot, cx.selection()).ok().flatten();
+            let one = one.filter(|id| {
+                SceneObject::of(&snapshot, *id).is_ok_and(|object| object.mesh.is_some())
+            });
+            if self.object != one {
+                self.set_picked(one, Selection::default());
             }
+        }
+        let objects = match self.object {
+            Some(object) => vec![object],
+            None => cx.selection().to_vec(),
+        };
+        let stamp = (snapshot.revision(), self.mode, objects, self.picks);
+        if self.focus.as_ref().is_some_and(|(of, _)| *of == stamp) {
             return;
         }
-        let Some(picked) = &self.picked else {
+        if self.mode == Mode::Object {
+            let focus = of_objects(&snapshot, &stamp.2);
+            self.focus = Some((stamp, focus));
             return;
-        };
-        if cx.selection() != [picked.object] {
-            self.set_picked(None);
-        } else if self
-            .shown
-            .as_ref()
-            .is_none_or(|s| s.revision != snapshot.revision())
-        {
-            match highlight(&snapshot, picked) {
-                Ok((kept, shown)) => {
-                    self.set_picked(Some(kept));
-                    self.shown = self.picked.is_some().then_some(shown);
-                }
-                Err(_) => self.set_picked(None),
-            }
+        }
+        let found = self.object.and_then(|object| {
+            let mesh = mesh_of(&snapshot, object)?;
+            let world = meshbuilder_model::scene::world_matrix(&snapshot, object).ok()?;
+            // Components an undo took away are no longer picked.
+            let kept = self.picked.clone().kept(&mesh);
+            let focus = of_components(&mesh, &world, &kept);
+            Some((kept, focus))
+        });
+        let (kept, focus) = found.unwrap_or_default();
+        self.picked = kept;
+        self.focus = Some((stamp, focus));
+    }
+
+    /// Hands what is picked to the extractor, which draws it.
+    fn show_picks(&mut self, cx: &InteractionContext<'_>, revision: u64) {
+        let now = Some((revision, self.picks));
+        if self.session.is_some() || self.shown_picks == now {
+            return;
+        }
+        self.shown_picks = now;
+        let edited = self.object.map(|object| Edited {
+            object,
+            mode: self.mode,
+            picked: self.picked.clone(),
+        });
+        let before = self.live.edited().map(|e| e.object);
+        if self.live.set_edited(edited) {
+            let mut objects: Vec<ObjectId> = before.into_iter().chain(self.object).collect();
+            objects.dedup();
+            cx.ask_extraction(&objects);
         }
     }
 
-    /// Follows a drag of a handle: whether `event` belongs to one.
-    fn drag(
+    /// Shows the running tool with the settings it has now.
+    fn show_session(&mut self, cx: &InteractionContext<'_>) {
+        if !std::mem::take(&mut self.dirty) {
+            return;
+        }
+        let (Some(pointer), Ok(document)) = (self.current_pointer(cx), cx.document()) else {
+            return;
+        };
+        let snapshot = document.snapshot();
+        let target = (self.snap == Snap::Vertex)
+            .then(|| self.snap_target(&snapshot, &pointer))
+            .flatten();
+        let snap = self.snap;
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        // Without an event over the view yet there is nothing to follow.
+        if self.pointer.is_some() {
+            session.follow(&pointer, snap, target);
+        }
+        let shown = session.preview(&snapshot, &self.live);
+        session.problem = shown.as_ref().err().map(Into::into);
+        let objects = match &session.subject {
+            Subject::Mesh { mesh, .. } => {
+                if shown.is_err() {
+                    self.live.set_mesh(*mesh, None);
+                }
+                focus::users(&snapshot, *mesh)
+            }
+            Subject::Objects { ids } => {
+                meshbuilder_model::scene::with_descendants(&snapshot, ids.iter().copied())
+                    .unwrap_or_default()
+            }
+        };
+        cx.ask_extraction(&objects);
+    }
+
+    /// The vertex under the pointer that the running tool does not move.
+    fn snap_target(&mut self, snapshot: &Snapshot, pointer: &Pointer) -> Option<Point3> {
+        let (moving, ids) = match &self.session.as_ref()?.subject {
+            Subject::Mesh {
+                object,
+                base,
+                picked,
+                ..
+            } => {
+                let vertices = picked.vertex_indices(base).into_iter();
+                let ids: BTreeSet<_> = vertices
+                    .filter_map(|v| base.vertices().get(v as usize))
+                    .map(|(id, _)| *id)
+                    .collect();
+                (vec![*object], Some(ids))
+            }
+            Subject::Objects { ids } => {
+                let below =
+                    meshbuilder_model::scene::with_descendants(snapshot, ids.iter().copied());
+                (below.unwrap_or_default(), None)
+            }
+        };
+        self.scene(snapshot).vertex_near(pointer, |object, vertex| {
+            moving.contains(&object) && ids.as_ref().is_none_or(|ids| ids.contains(&vertex))
+        })
+    }
+
+    /// The pointer, or the middle of the view before the first event over it.
+    fn current_pointer(&self, cx: &InteractionContext<'_>) -> Option<Pointer> {
+        let camera = *cx.camera();
+        let height = self.height?;
+        Some(Pointer {
+            camera,
+            at: self.pointer.map_or(camera.target(), |p| p.at),
+            pixels_per_unit: height / view_height(&camera),
+        })
+    }
+
+    /// The handles where they stand; none while a tool runs.
+    fn gizmo(&self, read_only: bool) -> Option<Gizmo> {
+        if self.session.is_some() || self.band.as_ref().is_some_and(|b| b.drawn) || read_only {
+            return None;
+        }
+        let focus = self.focus.as_ref()?.1.as_ref()?;
+        let own = self.own_axes || self.handles == Verb::Scale;
+        Some(Gizmo {
+            verb: self.handles,
+            center: focus.center,
+            axes: if own { focus.own_axes } else { WORLD },
+        })
+    }
+
+    /// Follows the pointer while a tool runs: whether `event` belongs to the tool.
+    fn steer(&mut self, cx: &InteractionContext<'_>, event: &PointerEvent) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        self.dirty |= event.kind == PointerKind::Move && !session.fixed;
+        match (event.kind, event.button) {
+            (PointerKind::Move, _) => session.held,
+            (PointerKind::Press, Some(PointerButton::Primary)) => {
+                self.grabbed = true;
+                true
+            }
+            (PointerKind::Release, Some(PointerButton::Primary)) => {
+                self.take |= session.held || self.grabbed;
+                true
+            }
+            (PointerKind::Press, Some(PointerButton::Secondary)) => {
+                self.cancel(cx);
+                self.grabbed = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Follows a press on a handle: whether `event` belongs to one.
+    fn handle(
         &mut self,
         cx: &InteractionContext<'_>,
         pointer: &Pointer,
         event: &PointerEvent,
     ) -> bool {
-        let Some(shown) = &self.shown else {
-            return false;
-        };
-        let center = shown.center();
-        if event.kind == PointerKind::Press {
-            if event.button != Some(PointerButton::Primary) || cx.read_only() {
-                return false;
+        match event.kind {
+            PointerKind::Press if event.button == Some(PointerButton::Primary) => {
+                let gizmo = self.gizmo(cx.read_only());
+                self.pressed = gizmo
+                    .and_then(|g| g.at(pointer))
+                    .map(|handle| (event.pixel, handle));
+                self.grabbed = self.pressed.is_some();
+                self.grabbed
             }
-            let Some(handle) = Handle::at(pointer, &center) else {
-                return false;
-            };
-            // An axis seen from its end cannot be dragged, but the press is still on the handle.
-            self.drag = handle.way(pointer, &center).map(|from| Drag {
-                handle,
-                press: Some(event.pixel),
-                from,
-                to: from,
-                edges: cx
-                    .document()
-                    .and_then(|d| moving_edges(&d.snapshot(), shown))
-                    .unwrap_or_default(),
-            });
-            self.grabbed = true;
-            return true;
-        }
-        let Some(drag) = &mut self.drag else {
-            return false;
-        };
-        let [x, y] = event.pixel;
-        if drag
-            .press
-            .is_some_and(|p| (x - p[0]).hypot(y - p[1]) > DRAG_THRESHOLD)
-        {
-            drag.press = None;
-        }
-        if drag.press.is_none()
-            && let Some(to) = drag.handle.way(pointer, &center)
-        {
-            drag.to = to;
-        }
-        if event.kind == PointerKind::Release {
-            let way = drag.to - drag.from;
-            let intent = cx
-                .document()
-                .and_then(|d| move_intent(&d.snapshot(), shown, way));
-            self.drag = None;
-            if let Ok(intent) = intent
-                && way != Vector3::zeros()
-            {
-                cx.ask(intent);
+            PointerKind::Move => {
+                let Some((from, handle)) = self.pressed else {
+                    let gizmo = self.gizmo(cx.read_only());
+                    self.hot = gizmo.and_then(|g| g.at(pointer));
+                    return false;
+                };
+                let [x, y] = [0, 1].map(|i| event.pixel[i] - from[i]);
+                if x.hypot(y) > DRAG_THRESHOLD {
+                    self.pressed = None;
+                    // Nothing to report: the handles stand only where a tool can start.
+                    let _ = self.grab(cx, handle);
+                }
+                true
             }
+            PointerKind::Release => self.pressed.take().is_some(),
+            _ => false,
         }
-        true
     }
 
     /// Follows a rectangle dragged in a component mode: whether `event` belongs to one.
@@ -344,57 +600,33 @@ impl MeshInteraction {
         if event.kind != PointerKind::Release {
             return true;
         }
-        let from = band.from.1;
-        if !band.drawn {
-            self.band = None;
+        let (from, drawn) = (band.from.1, band.drawn);
+        self.band = None;
+        if !drawn {
             return true;
         }
-        self.band = None;
         self.grabbed = true;
         let (add, toggle) = (event.modifiers.shift, event.modifiers.command);
-        let first = match (&self.picked, cx.selection()) {
-            (Some(picked), _) => Some(picked.object),
-            (None, [one]) => Some(*one),
-            _ => None,
-        };
         // More components come from the object that has some.
-        let only = (add || toggle) && self.picked.is_some();
+        let only = (add || toggle) && !self.picked.is_empty();
+        let (first, mode) = (self.object, self.mode);
         let corners = pointer.on_screen(&from).zip(pointer.on_screen(&pointer.at));
         let hit = corners.and_then(|(from, to)| {
             let snapshot = cx.document().ok()?.snapshot();
             let region = Region::new(from, to);
-            // An object that cannot be read is not drawn either: there is nothing to pick.
-            pick_region(&snapshot, pointer, &region, self.mode, first, only).ok()?
+            pick_region(self.scene(&snapshot), pointer, &region, mode, first, only)
         });
         self.pick(cx, hit, add, toggle);
         true
     }
 
-    /// Takes the pick of `hit` and selects its object.
-    fn pick(
-        &mut self,
-        cx: &InteractionContext<'_>,
-        hit: Option<(ObjectId, Vec<Component>)>,
-        add: bool,
-        toggle: bool,
-    ) {
-        let object = hit.as_ref().map(|(object, _)| *object);
-        self.take(hit, add, toggle);
-        if let Some(object) = object
-            && cx.selection() != [object]
-        {
-            let objects = vec![object.to_string()];
-            cx.ask(Intent::new(SELECT_SET).with("objects", objects));
-        }
-    }
-
     /// The rectangle being dragged.
-    fn show_band(&self, cx: &InteractionContext<'_>) -> Vec<ProductOverlay> {
+    fn show_band(&self, camera: &ViewFrame) -> Vec<ProductOverlay> {
         let Some(band) = self.band.as_ref().filter(|b| b.drawn) else {
             return Vec::new();
         };
         let (from, to) = (band.from.1, band.to.1);
-        let across = cx.camera().right() * (to - from).dot(&cx.camera().right());
+        let across = camera.right() * (to - from).dot(&camera.right());
         let ring = [from, from + across, to, to - across];
         let color = if band.to.0[0] < band.from.0[0] {
             OverlayColor::Warning
@@ -414,64 +646,55 @@ impl MeshInteraction {
         out.into_iter().map(|o| o.colored(color)).collect()
     }
 
-    /// The handles where the picked components or the selected objects are, or what the drag shows.
-    fn show_handles(&self, cx: &InteractionContext<'_>) -> Vec<ProductOverlay> {
-        let (Some(shown), Some(height), false) = (&self.shown, self.height, cx.read_only()) else {
+    /// The axis a running drag is held to and its value.
+    fn show_value(&self, cx: &InteractionContext<'_>) -> Vec<ProductOverlay> {
+        let (Some(session), Some(pointer)) = (&self.session, self.current_pointer(cx)) else {
             return Vec::new();
         };
-        let camera = *cx.camera();
-        let pointer = Pointer {
-            camera,
-            at: camera.target(),
-            pixels_per_unit: height / view_height(&camera),
-        };
-        let center = shown.center();
-        let Some(drag) = &self.drag else {
-            return gizmo::overlays(&pointer, &center, None);
-        };
-        let way = drag.to - drag.from;
-        let center = center + way;
-        let mut out: Vec<ProductOverlay> = drag
-            .edges
-            .iter()
-            .map(|ends| {
-                let [from, to] = ends.map(|(p, moves)| if moves { p + way } else { p });
-                ProductOverlay::Line { from, to }.colored(OverlayColor::Warning)
-            })
-            .collect();
-        out.extend(gizmo::overlays(&pointer, &center, Some(drag.handle)));
-        let number = |value: f64| {
-            let text = format!("{value:.3}");
-            text.replace('.', &cx.decimal_separator().to_string())
-        };
-        let text = match drag.handle {
-            Handle::X => number(way.x),
-            Handle::Y => number(way.y),
-            Handle::Z => number(way.z),
-            Handle::View => [way.x, way.y, way.z].map(number).join("; "),
-        };
-        out.push(ProductOverlay::Label {
-            at: center,
-            text: format!("{text} m"),
-        });
+        let mut out = Vec::new();
+        let held = session.hold.map(|h| (h.axis, h.plane));
+        for (index, (axis, (_, color))) in session.axes.iter().zip(AXES).enumerate() {
+            let shown = held.is_some_and(|(axis, plane)| (axis == index) != plane);
+            if let (true, Some(pixel)) = (shown, pointer.pixel_at(&session.center)) {
+                let way = axis * (pixel * 2000.0);
+                let points = vec![session.center - way, session.center + way];
+                let path = ProductOverlay::Path {
+                    points,
+                    dashed: true,
+                };
+                out.push(path.colored(OverlayColor::Rgba(color)));
+            }
+        }
+        if !session.shown.is_empty() {
+            let number = |(value, unit): &(f64, &str)| {
+                let text = format!("{value:.3}");
+                let text = text.replace('.', &cx.decimal_separator().to_string());
+                format!("{text} {unit}").trim_end().to_owned()
+            };
+            let texts: Vec<String> = session.shown.iter().map(number).collect();
+            out.push(ProductOverlay::Label {
+                at: if self.pointer.is_some() {
+                    pointer.at
+                } else {
+                    session.center
+                },
+                text: texts.join("; "),
+            });
+        }
         out
     }
 
-    /// Runs `action` on the command line; a complete command goes to the shell, which runs it.
+    /// Runs a typed command that is no tool on the command line, which asks for what is missing.
     fn step(&mut self, cx: &InteractionContext<'_>, action: LineAction) -> Result<()> {
         let localized = BTreeMap::new();
         let mut intent = None;
         let step = match &action {
             LineAction::Submit(text) if self.line.active().is_none() => {
                 match parse_line(&self.registry, &localized, text)? {
-                    Some(parsed) => {
-                        let intent = intent.insert(Intent {
-                            command: parsed.invoke_as,
-                            params: parsed.params,
-                        });
-                        start(intent)
-                    }
-                    None if self.line.last().is_some() => LineStep::Repeat,
+                    Some(parsed) => start(intent.insert(Intent {
+                        command: parsed.invoke_as,
+                        params: parsed.params,
+                    })),
                     None => return Ok(()),
                 }
             }
@@ -480,89 +703,137 @@ impl MeshInteraction {
             LineAction::Repeat => LineStep::Repeat,
             LineAction::Back => LineStep::Back,
             LineAction::Cancel => {
-                self.abandon();
                 self.line.cancel();
                 return Ok(());
             }
             LineAction::ClearInput => return Ok(()),
         };
-        // The shell asks for the file of an import or export.
-        if let LineStep::Start { command, preset } = &step
-            && [EXPORT_MESH, IMPORT_MESH].contains(command)
-            && !preset.contains_key("path")
-        {
-            self.line.cancel();
-            cx.ask(Intent {
-                command: (*command).to_owned(),
-                params: preset.clone(),
-            });
-            return Ok(());
+        if let LineStep::Start { command, preset } = &step {
+            // The shell asks for the file of an import or export.
+            if [EXPORT_MESH, IMPORT_MESH].contains(command) && !preset.contains_key("path") {
+                self.line.cancel();
+                cx.ask(Intent {
+                    command: (*command).to_owned(),
+                    params: preset.clone(),
+                });
+                return Ok(());
+            }
+            let (command, preset) = ((*command).to_owned(), preset.clone());
+            if !self.asks(&command, &preset) {
+                self.line.cancel();
+                let over_view = std::mem::take(&mut self.over_view);
+                return self.start(cx, &command, preset, over_view);
+            }
         }
         let document = cx.document()?;
+        let registry = self.registry.clone();
         let target = Target {
-            registry: &self.registry,
+            registry: &registry,
             document,
             session: cx.session(),
             selection: cx.selection(),
             localized: &localized,
-            // The shell seeds the run.
+            // Every run gets a seed of its own.
             seed: 0,
         };
-        let mode = self.mode;
-        let picked = self.picked.as_ref().zip(self.shown.as_ref());
-        let (registry, files) = (&self.registry, &mut self.files);
-        let submitted = self.line.drive(&target, step, &mut |invocation| {
-            if [EXPORT_MESH, IMPORT_MESH].contains(&invocation.command.as_str()) {
-                let (path, outcome) = run_on_file(cx, registry, document, invocation)?;
-                files.push(path);
-                return Ok(outcome);
-            }
-            cx.ask(on_picked(mode, picked, invocation)?);
-            Ok(Outcome {
-                command: String::new(),
-                value: Value::Null,
-                revision: document.snapshot().revision(),
-                txn_id: None,
-                coalesce: None,
-                diagnostics: Vec::new(),
-                selection: None,
-            })
-        })?;
-        match submitted {
+        let mut line = std::mem::take(&mut self.line);
+        let submitted = line.drive(&target, step, &mut |invocation| -> Result<Outcome> {
+            let params = match invocation.params {
+                Value::Object(params) => params,
+                _ => Map::new(),
+            };
+            self.run(cx, &invocation.command, params)
+        });
+        self.line = line;
+        match submitted? {
             Submitted::Rejected { error, .. } => Err(error),
             _ => Ok(()),
         }
     }
-}
 
-/// Runs an import or export in the folder of its file and returns the file with the outcome. The
-/// person who typed the path or chose it in a dialog means that folder, and the session of the
-/// window has none. A relative path starts at the folder of the document.
-fn run_on_file(
-    cx: &InteractionContext<'_>,
-    registry: &Registry,
-    document: &Document,
-    mut invocation: Invocation,
-) -> Result<(String, Outcome)> {
-    let typed = invocation.params.get("path").and_then(Value::as_str);
-    let base = cx.document_path().and_then(Path::parent);
-    let path = base.unwrap_or(Path::new("")).join(typed.unwrap_or("."));
-    let path = absolute(path).map_err(|e| Error::new(PATH_IO).with_source(e))?;
-    let folder = path.parent().unwrap_or(&path);
-    let mut session = cx.session().clone();
-    session.roots = Roots::new([folder], [folder])?;
-    let shown = path.display().to_string();
-    if let Value::Object(params) = &mut invocation.params {
-        params.insert("path".into(), shown.as_str().into());
+    /// Whether the command line has to ask for a parameter of `command`: one that is required and
+    /// neither given nor known from what is picked.
+    fn asks(&self, command: &str, params: &Map<String, Value>) -> bool {
+        if crate::session::verb_of(command).is_some() {
+            return false;
+        }
+        let Some(spec) = self.registry.get(command) else {
+            return true;
+        };
+        let required = spec.params_schema().get("required");
+        let required = required.and_then(Value::as_array);
+        required
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|name| !params.contains_key(name))
     }
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    invocation.seed = since.map_or(0, |t| u64::from(t.subsec_nanos()) ^ (t.as_secs() << 30));
-    let outcome = Invoker::new(registry).invoke(document, &session, invocation)?;
-    if let Some(objects) = &outcome.selection {
-        let objects: Vec<String> = objects.iter().map(ToString::to_string).collect();
-        cx.ask(Intent::new(SELECT_SET).with("objects", objects));
+
+    /// Carries out an option of the strip: whether `text` is one.
+    fn option(&mut self, cx: &InteractionContext<'_>, text: &str) -> Result<bool> {
+        if let Some((mode, ..)) = MODES.iter().find(|(_, id, ..)| *id == text) {
+            self.set_mode(cx, *mode);
+        } else if let Some((verb, ..)) = VERBS.iter().find(|(_, id, _)| *id == text) {
+            self.handles = *verb;
+        } else if let Some((snap, ..)) = SNAPS.iter().find(|(_, id, _)| *id == text) {
+            let on = self.snap == *snap;
+            self.snap = if on { Snap::Off } else { *snap };
+            self.dirty = true;
+        } else if text == OWN_AXES.0 {
+            self.own_axes = !self.own_axes;
+        } else if let Some(axis) = HOLDS.iter().position(|(id, _)| *id == text) {
+            self.hold(Hold { axis, plane: false });
+        } else if text == TAKE.0 {
+            self.commit(cx)?;
+        } else if text == LEAVE.0 {
+            self.cancel(cx);
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
     }
-    Ok((shown, outcome))
+
+    fn hold(&mut self, hold: Hold) {
+        if let Some(session) = &mut self.session {
+            session.toggle_hold(hold);
+            self.dirty = true;
+        }
+    }
+
+    /// The options of the strip: of the running tool, else the modes, the handles and snapping.
+    fn options(&self) -> Vec<OptionControl> {
+        let option = |id: &str, label: &Message, shortcut, selected| OptionControl {
+            id: id.into(),
+            label: label.message_id.into(),
+            shortcut,
+            tooltip: None,
+            selected,
+        };
+        let snaps = SNAPS
+            .iter()
+            .map(|(snap, id, label)| option(id, label, None, *snap == self.snap));
+        if let Some(session) = &self.session {
+            let held = |axis| session.hold.is_some_and(|h| h.axis == axis && !h.plane);
+            let holds = HOLDS.iter().zip(['x', 'y', 'z']).enumerate();
+            let holds = holds.map(|(i, ((id, label), key))| option(id, label, Some(key), held(i)));
+            let mut out: Vec<OptionControl> = Vec::new();
+            if session.verb.is_some() {
+                out.extend(holds);
+            }
+            out.extend(snaps);
+            out.push(option(TAKE.0, &TAKE.1, None, false));
+            out.push(option(LEAVE.0, &LEAVE.1, None, false));
+            return out;
+        }
+        let modes = MODES
+            .iter()
+            .map(|(mode, id, key, label)| option(id, label, Some(*key), *mode == self.mode));
+        let verbs = VERBS
+            .iter()
+            .map(|(verb, id, label)| option(id, label, None, *verb == self.handles));
+        let own = option(OWN_AXES.0, &OWN_AXES.1, None, self.own_axes);
+        modes.chain(verbs).chain([own]).chain(snaps).collect()
+    }
 }
 
 fn start(intent: &Intent) -> LineStep<'_> {
@@ -570,219 +841,6 @@ fn start(intent: &Intent) -> LineStep<'_> {
         command: &intent.command,
         preset: intent.params.clone(),
     }
-}
-
-/// The intent of `invocation`; a mesh command that names neither an object nor components gets
-/// the picked ones.
-fn on_picked(
-    mode: Mode,
-    picked: Option<(&Picked, &Shown)>,
-    invocation: Invocation,
-) -> Result<Intent> {
-    let mut params = match invocation.params {
-        Value::Object(params) => params,
-        _ => Map::new(),
-    };
-    let mut command = invocation.command;
-    let named = ["id", "objects", "vertices", "edges", "edge", "faces"];
-    if mode == Mode::Object || named.iter().any(|name| params.contains_key(*name)) {
-        return Ok(Intent { command, params });
-    }
-    let of_mesh = [
-        EXTRUDE,
-        INSET,
-        SUBDIVIDE,
-        MOVE,
-        MERGE,
-        LOOP,
-        DELETE,
-        DELETE_COMPONENTS,
-    ];
-    if !of_mesh.contains(&command.as_str()) {
-        return Ok(Intent { command, params });
-    }
-    let mut faces: Vec<String> = Vec::new();
-    let mut edges: Vec<[String; 2]> = Vec::new();
-    let mut vertices: Vec<String> = Vec::new();
-    for component in picked.iter().flat_map(|(p, _)| &p.components) {
-        match component {
-            Component::Face(id) => faces.push(id.to_string()),
-            Component::Edge(ends) => edges.push(ends.map(|id| id.to_string())),
-            Component::Vertex(id) => vertices.push(id.to_string()),
-        }
-    }
-    // Without components the command would act on the whole mesh, or on the object.
-    let missing = |code| Error::new(code);
-    match command.as_str() {
-        EXTRUDE | INSET | SUBDIVIDE => {
-            if faces.is_empty() {
-                return Err(missing(codes::NO_FACES));
-            }
-            params.insert("faces".into(), faces.into());
-        }
-        LOOP => match <[_; 1]>::try_from(edges) {
-            Ok([edge]) => {
-                params.insert("edge".into(), edge.to_vec().into());
-            }
-            Err(_) => return Err(missing(codes::NOT_ONE_EDGE)),
-        },
-        DELETE | DELETE_COMPONENTS => {
-            command = DELETE_COMPONENTS.to_owned();
-            let edges: Vec<Vec<String>> = edges.into_iter().map(Vec::from).collect();
-            params.insert("vertices".into(), vertices.into());
-            params.insert("edges".into(), edges.into());
-            params.insert("faces".into(), faces.into());
-        }
-        // The vertices of every picked component.
-        _ => {
-            let every = picked.iter().flat_map(|(_, shown)| shown.vertices.keys());
-            let every: Vec<String> = every.map(ToString::to_string).collect();
-            params.insert("vertices".into(), every.into());
-        }
-    }
-    let (picked, _) = picked.ok_or_else(|| missing(codes::NO_COMPONENTS))?;
-    params.insert("id".into(), picked.object.to_string().into());
-    Ok(Intent { command, params })
-}
-
-/// `picked` without the components the mesh no longer has, and what is shown of the rest.
-// shortcut: the highlight shows through what is in front of it, draw it with the mesh when the
-// viewport can color single faces.
-fn highlight(snapshot: &Snapshot, picked: &Picked) -> Result<(Picked, Shown)> {
-    let mut kept = Picked {
-        object: picked.object,
-        components: BTreeSet::new(),
-    };
-    let mut shown = Shown {
-        revision: snapshot.revision(),
-        objects: vec![picked.object],
-        highlight: Vec::new(),
-        vertices: BTreeMap::new(),
-        origins: Vec::new(),
-    };
-    let Some(mesh) = scene::mesh_of(snapshot, picked.object, &Limits::DEFAULT)? else {
-        return Ok((kept, shown));
-    };
-    let matrix = scene::world_matrix(snapshot, picked.object)?;
-    let vertex = |v: u32| mesh.vertices().get(v as usize);
-    let mut show =
-        |component: Component, corners: &[(ComponentId, Point3)], overlay: ProductOverlay| {
-            shown.vertices.extend(corners.iter().copied());
-            kept.components.insert(component);
-            shown.highlight.push(overlay.colored(OverlayColor::Warning));
-        };
-    let wanted = |component: &Component| picked.components.contains(component);
-    for (id, position) in mesh.vertices() {
-        let component = Component::Vertex(*id);
-        if wanted(&component) {
-            let at = matrix.point(position);
-            let dot = mark(at, VERTEX_MARK.0, VERTEX_MARK.1);
-            show(component, &[(*id, at)], dot);
-        }
-    }
-    let edges = picked
-        .components
-        .iter()
-        .any(|c| matches!(c, Component::Edge(_)))
-        .then(|| mesh.edges().all);
-    for [a, b] in edges.into_iter().flatten() {
-        if let (Some((a, from)), Some((b, to))) = (vertex(a), vertex(b)) {
-            let component = Component::Edge([*a.min(b), *a.max(b)]);
-            if wanted(&component) {
-                let (from, to) = (matrix.point(from), matrix.point(to));
-                show(
-                    component,
-                    &[(*a, from), (*b, to)],
-                    ProductOverlay::Line { from, to },
-                );
-            }
-        }
-    }
-    for (id, corners) in mesh.faces() {
-        let component = Component::Face(*id);
-        if wanted(&component) {
-            let corners: Vec<(ComponentId, Point3)> = corners
-                .iter()
-                .filter_map(|v| vertex(*v))
-                .map(|(id, p)| (*id, matrix.point(p)))
-                .collect();
-            let ring = corners.iter().map(|(_, p)| *p).collect();
-            show(
-                component,
-                &corners,
-                ProductOverlay::Fill { rings: vec![ring] },
-            );
-        }
-    }
-    Ok((kept, shown))
-}
-
-/// What is shown of the selected `objects`; `None` without any.
-fn origins(snapshot: &Snapshot, objects: &[ObjectId]) -> Result<Option<Shown>> {
-    let origins = objects
-        .iter()
-        .map(|id| Ok(scene::world_matrix(snapshot, *id)?.point(&Point3::origin())))
-        .collect::<Result<Vec<Point3>>>()?;
-    Ok((!origins.is_empty()).then(|| Shown {
-        revision: snapshot.revision(),
-        objects: objects.to_vec(),
-        highlight: Vec::new(),
-        vertices: BTreeMap::new(),
-        origins,
-    }))
-}
-
-/// The command that moves what is `shown` by `way` in the scene.
-fn move_intent(snapshot: &Snapshot, shown: &Shown, way: Vector3) -> Result<Intent> {
-    let names = |ids: Vec<String>, name: &str, command: &str, way: Vector3| {
-        Intent::new(command)
-            .with(name, ids)
-            .with("translation", vec![way.x, way.y, way.z])
-    };
-    if !shown.origins.is_empty() {
-        let ids = shown.objects.iter().map(ToString::to_string).collect();
-        return Ok(names(ids, "objects", MOVE_OBJECTS, way));
-    }
-    let object = shown.objects.first().copied();
-    let object = object.ok_or_else(|| Error::new(codes::NO_COMPONENTS))?;
-    let ids = shown.vertices.keys().map(ToString::to_string).collect();
-    // The command takes the way in the coordinates of the object.
-    let way = scene::world_matrix(snapshot, object)?
-        .inverse()?
-        .vector(&way);
-    Ok(names(ids, "vertices", MOVE, way).with("id", object.to_string()))
-}
-
-/// The edges that a drag moves: those at the vertices of `shown`, or every one of its objects
-/// and of what is below them.
-// shortcut: a drag shows edges and the faces follow on release, draw the moved mesh when the
-// viewport can show an object that is not in the document yet.
-fn moving_edges(snapshot: &Snapshot, shown: &Shown) -> Result<Vec<[(Point3, bool); 2]>> {
-    let whole = !shown.origins.is_empty();
-    let objects = if whole {
-        scene::with_descendants(snapshot, shown.objects.iter().copied())?
-    } else {
-        shown.objects.clone()
-    };
-    let mut out = Vec::new();
-    for object in objects {
-        let Some(mesh) = scene::mesh_of(snapshot, object, &Limits::DEFAULT)? else {
-            continue;
-        };
-        let matrix = scene::world_matrix(snapshot, object)?;
-        let end = |v: u32| {
-            let (id, p) = mesh.vertices().get(v as usize)?;
-            Some((matrix.point(p), whole || shown.vertices.contains_key(id)))
-        };
-        let edges = mesh.edges().all.into_iter();
-        out.extend(
-            edges
-                .filter_map(|[a, b]| Some([end(a)?, end(b)?]))
-                .filter(|[(_, a), (_, b)]| *a || *b)
-                .take(MAX_DRAGGED_EDGES.saturating_sub(out.len())),
-        );
-    }
-    Ok(out)
 }
 
 /// The height of the part of the plane through the target that `camera` sees.
@@ -806,11 +864,13 @@ impl Interaction for MeshInteraction {
             pixels_per_unit,
         };
         self.height = Some(pixels_per_unit * view_height(cx.camera()));
+        self.pointer = Some(pointer);
         if event.kind == PointerKind::Press {
             self.grabbed = false;
         }
-        if self.drag(cx, &pointer, event)
-            || self.band(cx, &pointer, event)
+        if self.steer(cx, event)
+            || (self.session.is_none()
+                && (self.handle(cx, &pointer, event) || self.band(cx, &pointer, event)))
             || (self.grabbed && event.kind != PointerKind::Move)
         {
             return true;
@@ -826,13 +886,11 @@ impl Interaction for MeshInteraction {
         };
         let (add, toggle) = (event.modifiers.shift, event.modifiers.command);
         // More components come from the object that has some.
-        let only = self
-            .picked
-            .as_ref()
-            .filter(|_| add || toggle)
-            .map(|p| p.object);
-        // An object that cannot be read is not drawn either: there is nothing to pick.
-        let hit = pick(&document.snapshot(), &pointer, self.mode, only).unwrap_or_default();
+        let extends = (add || toggle) && !self.picked.is_empty();
+        let only = self.object.filter(|_| extends);
+        let mode = self.mode;
+        let scene = self.scene(&document.snapshot());
+        let hit = pick(scene, &pointer, mode, only).unwrap_or_default();
         let hit = hit.map(|(object, component)| (object, vec![component]));
         self.pick(cx, hit, add, toggle);
         true
@@ -840,97 +898,194 @@ impl Interaction for MeshInteraction {
 
     fn frame(&mut self, cx: &InteractionContext<'_>) {
         self.typing = [self.typing[1], false];
+        if let Some(session) = &mut self.session
+            && session.typed
+            && !self.typing[0]
+        {
+            // The typed number was deleted: the pointer has the value again.
+            session.typed = false;
+            session.fixed = false;
+            self.dirty = true;
+        }
         self.refresh(cx);
-        self.handles = self.show_handles(cx);
-        self.handles.extend(self.show_band(cx));
+        self.show_session(cx);
+        let revision = cx.document().map_or(0, |d| d.snapshot().revision());
+        self.show_picks(cx, revision);
+        self.live.set_form(self.form(revision));
+        self.overlays = self.show_band(cx.camera());
+        self.overlays.extend(self.show_value(cx));
+        if let (Some(gizmo), Some(pointer)) =
+            (self.gizmo(cx.read_only()), self.current_pointer(cx))
+        {
+            self.overlays.extend(gizmo.overlays(&pointer, self.hot));
+        }
+    }
+
+    fn advance(&mut self, cx: &InteractionContext<'_>) -> Result<bool> {
+        let mut more = false;
+        for request in self.live.take_requests() {
+            more = true;
+            self.answer(cx, request)?;
+        }
+        if let Some(intent) = self.next.take() {
+            self.line(cx, LineAction::Invoke(intent))?;
+            more = true;
+        }
+        if std::mem::take(&mut self.take) {
+            self.commit(cx)?;
+            more = true;
+        }
+        Ok(more)
     }
 
     fn dynamic(&mut self, _: &InteractionContext<'_>, _: &DynamicEvent) {}
 
     fn handles(&self, command: &str) -> bool {
         // Escape first drops the picked components, then the shell clears the selection.
-        command == SELECT_CLEAR
-            && (self.picked.is_some() || self.drag.is_some() || self.band.is_some())
+        command == SELECT_CLEAR && (!self.picked.is_empty() || self.band.is_some())
     }
 
     fn line(&mut self, cx: &InteractionContext<'_>, action: LineAction) -> Result<()> {
         let command = match &action {
-            LineAction::Submit(text) => text.trim(),
-            LineAction::Invoke(intent) => &intent.command,
-            _ => "",
+            LineAction::Submit(text) => text.trim().to_owned(),
+            LineAction::Invoke(intent) => intent.command.clone(),
+            _ => String::new(),
         };
         if command == SELECT_CLEAR {
             // Escape during a drag ends the drag only.
-            if !self.abandon() {
-                self.set_picked(None);
+            if self.band.take().is_none_or(|b| !b.drawn) {
+                self.set_picked(self.object, Selection::default());
             }
             return Ok(());
         }
-        if self.line.active().is_none()
-            && let Some((mode, ..)) = MODES.iter().find(|(_, id, ..)| *id == command)
-        {
-            self.mode = *mode;
-            self.set_picked(None);
+        if self.line.active().is_none() && self.option(cx, &command)? {
             return Ok(());
+        }
+        if let (Some(session), Some(pointer)) = (&mut self.session, self.pointer) {
+            match &action {
+                LineAction::Submit(text) => {
+                    self.live.release_keys();
+                    if !text.trim().is_empty() {
+                        session.type_in(text, &pointer)?;
+                    }
+                    return self.commit(cx);
+                }
+                LineAction::Cancel => {
+                    self.live.release_keys();
+                    self.cancel(cx);
+                    return Ok(());
+                }
+                _ => {}
+            }
         }
         self.refresh(cx);
         self.step(cx, action)
     }
 
-    fn input_changed(&mut self, _: &InteractionContext<'_>, _: &str) -> Option<LineAction> {
+    fn input_changed(&mut self, cx: &InteractionContext<'_>, text: &str) -> Option<LineAction> {
         self.typing[1] = true;
+        let pointer = self.current_pointer(cx)?;
+        if let Some(session) = &mut self.session
+            && session.type_in(text, &pointer).is_ok()
+        {
+            session.fixed = true;
+            session.typed = true;
+            self.dirty = true;
+        }
         None
     }
 
-    fn key(&mut self, _: &InteractionContext<'_>, input: &KeyInput) -> KeyReply {
-        let Some(text) = &input.text else {
+    fn key(&mut self, cx: &InteractionContext<'_>, input: &KeyInput) -> KeyReply {
+        if self.typing.contains(&true) {
+            return KeyReply::Pass;
+        }
+        let Some(text) = input.text.as_deref() else {
+            let tab = input.key == Some(arc_ui::egui::Key::Tab) && self.session.is_none();
+            if tab && self.line.active().is_none() {
+                let mode = if self.mode == Mode::Object {
+                    Mode::Face
+                } else {
+                    Mode::Object
+                };
+                self.set_mode(cx, mode);
+                return KeyReply::Consumed;
+            }
             return KeyReply::Pass;
         };
-        // At a prompt a digit is the start of an answer.
-        if self.line.active().is_none()
-            && !self.typing.contains(&true)
-            && let Some((mode, ..)) = MODES.iter().find(|(_, _, key, _)| text.chars().eq([*key]))
-        {
-            self.mode = *mode;
-            self.set_picked(None);
-            return KeyReply::Consumed;
+        let mut letters = text.chars();
+        let (Some(letter), None) = (letters.next(), letters.next()) else {
+            return KeyReply::Pass;
+        };
+        if self.session.is_some() {
+            let axis = ['x', 'y', 'z'].map(|axis| letter.eq_ignore_ascii_case(&axis));
+            if let Some(axis) = axis.iter().position(|is| *is) {
+                let plane = letter.is_ascii_uppercase();
+                self.hold(Hold { axis, plane });
+                return KeyReply::Consumed;
+            }
+        } else if self.line.active().is_none() {
+            if let Some((mode, ..)) = MODES.iter().find(|(_, _, key, _)| *key == letter) {
+                self.set_mode(cx, *mode);
+                return KeyReply::Consumed;
+            }
+            if let Some(command) = shortcuts::command(letter, self.mode) {
+                self.over_view = true;
+                self.next = Some(command);
+                return KeyReply::Consumed;
+            }
         }
         self.typing[1] = true;
         KeyReply::Pass
     }
 
+    fn context_menu(&self, cx: &InteractionContext<'_>) -> Vec<ContextEntry> {
+        if self.grabbed || self.session.is_some() || cx.read_only() {
+            return Vec::new();
+        }
+        shortcuts::menu(self.mode, &self.registry)
+    }
+
     fn output(&self) -> InteractionOutput {
         let active = self.line.active();
-        let options = MODES
-            .iter()
-            .filter(|_| active.is_none())
-            .map(|(mode, id, key, label)| OptionControl {
-                id: (*id).into(),
-                label: label.message_id.into(),
-                shortcut: Some(*key),
-                tooltip: None,
-                selected: *mode == self.mode,
-            })
-            .collect();
+        let mut status = LineStatus::of(&self.line, false);
+        status.active |= self.session.is_some();
+        // Enter without a text does nothing between tools.
+        status.has_last = false;
+        let session = self.session.as_ref();
+        let hot = self.hot.is_some() || self.pressed.is_some();
         InteractionOutput {
-            status: LineStatus::of(&self.line, false),
-            prompt: active.and_then(|s| s.prompt()).cloned(),
+            status,
+            prompt: match session {
+                Some(_) => Some(Prompt::new(
+                    "value",
+                    PROMPT.message_id,
+                    Accept::Expression,
+                )),
+                None => active.and_then(|s| s.prompt()).cloned(),
+            },
             options: PromptControls {
-                options,
+                options: if active.is_none() {
+                    self.options()
+                } else {
+                    Vec::new()
+                },
                 parameters: Vec::new(),
             },
-            overlays: self
-                .shown
-                .as_ref()
-                .filter(|_| self.drag.is_none())
-                .into_iter()
-                .flat_map(|s| &s.highlight)
-                .chain(&self.handles)
-                .cloned()
-                .collect(),
+            overlays: self.overlays.clone(),
             inline_arguments: true,
             history: self.files.clone(),
+            pointer_icon: (hot && session.is_none()).then_some(CursorIcon::Grab),
             ..InteractionOutput::default()
         }
+    }
+
+    fn take_view(&mut self) -> Option<ViewRequest> {
+        self.view.take()
+    }
+
+    fn closing(&mut self, cx: &InteractionContext<'_>) {
+        self.cancel(cx);
+        self.live.set_edited(None);
+        self.live.set_form(None);
     }
 }

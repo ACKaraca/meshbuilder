@@ -62,6 +62,12 @@ pub fn setting_label(name: &str) -> Option<&'static str> {
         "levels" => Message { message_id: "mb-set-levels" },
         "pivot" => Message { message_id: "mb-set-pivot" },
         "translation" => Message { message_id: "mb-set-translation" },
+        "hidden" => Message { message_id: "mb-set-hidden" },
+        "locked" => Message { message_id: "mb-set-locked" },
+        "name" => Message { message_id: "mb-set-name" },
+        "position" => Message { message_id: "mb-set-position" },
+        "rotation" => Message { message_id: "mb-set-rotation" },
+        "scale" => Message { message_id: "mb-set-scale" },
         _ => return None,
     };
     Some(message.message_id)

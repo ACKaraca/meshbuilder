@@ -1,27 +1,37 @@
 //! What the viewport draws of a scene object: its faces shaded and its edges as lines, both
-//! placed by the object and its parents.
+//! placed by the object and its parents. The result of a running tool is drawn in place of the
+//! mesh of the document, and what is picked in a color of its own.
+
+use std::collections::BTreeMap;
 
 use arc_base::math::{Point3, Vector3};
-use arc_base::{Cancel, Color, Limits, ObjectId, Result, Tolerance};
+use arc_base::{Cancel, Color, Limits, ObjectId, Result};
 use arc_doc::events::Changes;
 use arc_doc::{Object, Snapshot};
 use arc_gpu::Extraction;
 use arc_gpu::scene::{
     LineItem, LinePath, LineStyle, LineWidth, MeshInstance, MeshItem, RenderItem,
 };
-use arc_mesh::NormalWeighting;
-use meshbuilder_model::PolyMesh;
-use meshbuilder_model::mesh::newell;
-use meshbuilder_model::scene::{self, MESH, OBJECT, SceneObject};
+use arc_mesh::{AttributeKey, Channel, TriMeshBuilder};
+use meshbuilder_model::attributes::edge_key;
+use meshbuilder_model::material::{Material, Surface, materials};
+use meshbuilder_model::scene::{self, MATERIAL, MESH, OBJECT, SceneObject};
 use meshbuilder_model::transform::Matrix;
+use meshbuilder_model::{ComponentId, PolyMesh};
+use meshbuilder_ui::live::{Edited, Live};
+use meshbuilder_ui::pick::Mode;
 
-/// The color of faces (sRGB).
-const FACE: [u8; 4] = [176, 180, 188, 255];
+use crate::shade::{Corners, corners};
+
 /// The color of edges (sRGB).
 const EDGE: [u8; 4] = [30, 34, 40, 255];
-/// The width of edges in pixels.
+/// The color of what is picked (sRGB).
+const PICKED: [u8; 4] = [255, 145, 30, 255];
+/// The width of edges in pixels, of picked ones and of the dots of vertices.
 const EDGE_PX: f32 = 1.5;
-/// The most edges drawn of one object.
+const PICKED_PX: f32 = 3.0;
+const VERTEX_PX: f32 = 6.0;
+/// The most edges or vertices drawn of one object.
 // shortcut: a denser mesh shows no edges, draw them in the shader when dense meshes are common.
 const MAX_EDGES: usize = 100_000;
 /// How far edges are drawn in front of the faces, as a part of the size of the object: lines and
@@ -41,23 +51,19 @@ fn offset(from: &Point3, to: &Point3) -> [f32; 3] {
 }
 
 /// The placed vertices of `mesh`, moved off the surface by [`EDGE_LIFT`].
-fn lifted(mesh: &PolyMesh, matrix: &Matrix) -> Vec<Point3> {
-    let mut points: Vec<Point3> = mesh
-        .vertices()
-        .iter()
-        .map(|(_, p)| matrix.point(p))
-        .collect();
+fn lifted(mesh: &PolyMesh, matrix: &Matrix, corners: &Corners) -> Vec<Point3> {
+    let points = mesh.vertices().iter().map(|(_, p)| matrix.point(p));
+    let mut points: Vec<Point3> = points.collect();
     let mut normals = vec![Vector3::zeros(); points.len()];
-    let out = if matrix.is_mirrored() { -1.0 } else { 1.0 };
-    for (_, corners) in mesh.faces() {
-        let around: Vec<Point3> = corners
-            .iter()
-            .filter_map(|c| points.get(*c as usize).copied())
-            .collect();
-        if let Some(normal) = newell(&around) {
-            for corner in corners {
+    for ((_, face), triangles) in mesh.faces().iter().zip(&corners.faces) {
+        // Any triangle of a face knows the normals of the face at its corners.
+        for (vertex, drawn) in mesh.triangulate_face(face).iter().zip(triangles) {
+            let Some(at) = drawn.first().and_then(|d| corners.normals.get(*d as usize)) else {
+                continue;
+            };
+            for corner in vertex {
                 if let Some(sum) = normals.get_mut(*corner as usize) {
-                    *sum += normal * out;
+                    *sum += Vector3::new(at[0].into(), at[1].into(), at[2].into());
                 }
             }
         }
@@ -76,56 +82,123 @@ fn lifted(mesh: &PolyMesh, matrix: &Matrix) -> Vec<Point3> {
     points
 }
 
+/// The color of a surface as the viewport shows it.
+// shortcut: the viewport shows color, opacity and glow only; roughness and metal show in a
+// rendered picture.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a part of 1 as a byte"
+)]
+fn color_of(surface: &Surface) -> [u8; 4] {
+    let byte = |part: f64| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let [r, g, b] = surface.color.map(|c| byte(c + surface.emission * 0.2 * c));
+    [r, g, b, byte(surface.opacity.max(0.05))]
+}
+
+/// The faces by the color they are drawn in.
+fn colored(
+    mesh: &PolyMesh,
+    corners: &Corners,
+    edited: Option<&Edited>,
+    own: Option<ObjectId>,
+    materials: &BTreeMap<ObjectId, Material>,
+) -> BTreeMap<[u8; 4], Vec<[u32; 3]>> {
+    let mut out: BTreeMap<[u8; 4], Vec<[u32; 3]>> = BTreeMap::new();
+    let color = |id: &ComponentId| {
+        if edited.is_some_and(|e| e.picked.faces.contains(id)) {
+            return PICKED;
+        }
+        let face = mesh.attributes().faces.get(id);
+        let material = face.and_then(|f| f.material).or(own);
+        let material = material.and_then(|m| materials.get(&m));
+        material.map_or_else(|| color_of(&Surface::default()), |m| color_of(&m.surface))
+    };
+    for ((id, _), triangles) in mesh.faces().iter().zip(&corners.faces) {
+        out.entry(color(id)).or_default().extend(triangles);
+    }
+    out
+}
+
 /// The render data of the scene object `object`; an object without a mesh draws nothing.
 ///
 /// # Errors
 /// The errors of the model for an invalid object or mesh, and those of `arc-mesh`.
-pub fn extract(snapshot: &Snapshot, object: &Object, _: &Cancel) -> Result<Extraction> {
+pub fn extract(
+    live: &Live,
+    snapshot: &Snapshot,
+    object: &Object,
+    _: &Cancel,
+) -> Result<Extraction> {
     let limits = Limits::DEFAULT;
     let mut extraction = Extraction::default();
-    let Some(mesh) = scene::mesh_of(snapshot, object.id, &limits)? else {
-        return Ok(extraction);
-    };
-    let matrix = scene::world_matrix(snapshot, object.id)?;
-    let origin = matrix.point(&Point3::origin());
-    let tolerance = Tolerance::DEFAULT;
-    // Two neighbors of a round surface differ by the tessellation angle; twice that still smooths
-    // them and keeps the corners of a box sharp.
-    let triangles = mesh.to_triangles(&matrix, &limits)?.with_normals(
-        NormalWeighting::Angle,
-        2.0 * tolerance.tessellation_angle,
-        &tolerance,
-        &limits,
-    )?;
-    if triangles.triangle_count() == 0 {
+    if !scene::is_visible(snapshot, object.id)? {
         return Ok(extraction);
     }
-    let geometry = extraction.add_geometry(triangles, origin);
-    extraction.items.push(RenderItem::Mesh(MeshItem {
-        geometry,
-        origin,
-        instances: vec![MeshInstance::new(Color::from_srgb8(FACE))],
-    }));
-    let edges = mesh.edges().all;
-    if edges.len() <= MAX_EDGES {
-        let points = lifted(&mesh, &matrix);
-        let paths: Vec<LinePath> = edges
-            .iter()
-            .map(|edge| LinePath {
-                points: edge
-                    .iter()
-                    .filter_map(|v| points.get(*v as usize))
-                    .map(|p| offset(&origin, p))
-                    .collect(),
-                closed: false,
-            })
-            .collect();
+    let Some(mesh) = live.mesh(snapshot, object.id, &limits)? else {
+        return Ok(extraction);
+    };
+    let matrix = live.world_matrix(snapshot, object.id)?;
+    let origin = matrix.point(&Point3::origin());
+    let edited = live.edited().filter(|e| e.object == object.id);
+    let own = SceneObject::read(&object.values)?.material;
+    let corners = corners(&mesh, &matrix);
+    let groups = colored(&mesh, &corners, edited.as_ref(), own, &materials(snapshot)?);
+    for (color, triangles) in groups {
+        if triangles.is_empty() {
+            continue;
+        }
+        let normals = Channel::Vec3(corners.normals.clone());
+        let part = TriMeshBuilder::new(corners.positions.clone(), triangles)
+            .channel(AttributeKey::Normal, normals)
+            .build(&limits)?;
+        let geometry = extraction.add_geometry(part, origin);
+        extraction.items.push(RenderItem::Mesh(MeshItem {
+            geometry,
+            origin,
+            instances: vec![MeshInstance::new(Color::from_srgb8(color))],
+        }));
+    }
+    let points = lifted(&mesh, &matrix, &corners);
+    let mut lines = |paths: Vec<Vec<u32>>, color: [u8; 4], width: f32| {
+        if paths.is_empty() || paths.len() > MAX_EDGES {
+            return;
+        }
+        let path = |indices: Vec<u32>| LinePath {
+            points: indices
+                .iter()
+                .filter_map(|v| points.get(*v as usize))
+                .map(|p| offset(&origin, p))
+                .collect(),
+            closed: false,
+        };
         extraction.items.push(RenderItem::Lines(LineItem {
             origin,
-            paths,
-            style: LineStyle::round(LineWidth::Screen(EDGE_PX)),
-            color: Color::from_srgb8(EDGE),
+            paths: paths.into_iter().map(path).collect(),
+            style: LineStyle::round(LineWidth::Screen(width)),
+            color: Color::from_srgb8(color),
         }));
+    };
+    let id = |v: u32| mesh.vertices().get(v as usize).map(|(id, _)| *id);
+    let is_picked = |[a, b]: &[u32; 2]| {
+        let Some(edited) = &edited else {
+            return false;
+        };
+        let ends = id(*a).zip(id(*b));
+        ends.is_some_and(|(a, b)| edited.picked.edges.contains(&edge_key([a, b])))
+    };
+    let (picked, plain): (Vec<_>, Vec<_>) = mesh.edges().all.into_iter().partition(is_picked);
+    lines(plain.into_iter().map(Vec::from).collect(), EDGE, EDGE_PX);
+    lines(picked.into_iter().map(Vec::from).collect(), PICKED, PICKED_PX);
+    if let Some(edited) = edited.as_ref().filter(|e| e.mode == Mode::Vertex) {
+        let every = (0..).zip(mesh.vertices());
+        let (picked, plain): (Vec<_>, Vec<_>) =
+            every.partition(|(_, (id, _))| edited.picked.vertices.contains(id));
+        let dots = |list: Vec<(u32, &(ComponentId, Point3))>| {
+            list.into_iter().map(|(v, _)| vec![v]).collect()
+        };
+        lines(dots(plain), EDGE, VERTEX_PX);
+        lines(dots(picked), PICKED, VERTEX_PX * 1.4);
     }
     Ok(extraction)
 }
@@ -146,6 +219,11 @@ pub fn dependents(snapshot: &Snapshot, changes: &Changes) -> Vec<ObjectId> {
             .collect::<std::collections::BTreeSet<ObjectId>>()
     };
     let meshes = changed(MESH);
+    if types.keys().any(|key| key.as_str() == MATERIAL)
+        && let Ok(objects) = scene::objects(snapshot)
+    {
+        return objects.into_keys().collect();
+    }
     let mut out = scene::with_descendants(snapshot, changed(OBJECT)).unwrap_or_default();
     if let Ok(objects) = snapshot.iter_type(OBJECT)
         && !meshes.is_empty()

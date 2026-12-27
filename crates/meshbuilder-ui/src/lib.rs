@@ -3,7 +3,14 @@
 //! on what is picked ([`interaction`]). The application wires them.
 
 pub mod error;
+mod focus;
+pub mod form;
 pub mod gizmo;
 pub mod interaction;
+pub mod live;
+pub mod panels;
 pub mod pick;
 pub mod region;
+mod session;
+pub mod shortcuts;
+mod tooling;
