@@ -15,8 +15,12 @@ use arc_doc::{
     TypeKey, TypeRegistry, Value, ValueType,
 };
 
+use crate::attributes::{self, Attributes};
 use crate::error::codes;
+use crate::generator::Generator;
+use crate::material::{Material, SceneSettings};
 use crate::mesh::{ENCODING, ENCODING_VERSION, PolyMesh};
+use crate::modifier::Modifier;
 use crate::primitive::{MAX_RINGS, MAX_SEGMENTS, MIN_RINGS, MIN_SEGMENTS, Primitive};
 use crate::transform::{Matrix, Placement};
 
@@ -24,6 +28,10 @@ use crate::transform::{Matrix, Placement};
 pub const OBJECT: &str = "meshbuilder.object";
 /// The type key of the mesh scene objects draw.
 pub const MESH: &str = "meshbuilder.mesh";
+/// The type key of a material.
+pub const MATERIAL: &str = "meshbuilder.material";
+/// The type key of the settings of the scene; a document has at most one.
+pub const SETTINGS: &str = "meshbuilder.settings";
 
 /// The most bytes of an object name.
 pub const NAME_BYTES: u64 = 256;
@@ -35,7 +43,7 @@ pub const MAX_SCALE: f64 = 1.0e6;
 pub const MAX_DEPTH: usize = 256;
 
 /// The field names of a scene object, in declared order.
-pub const OBJECT_FIELDS: [&str; 9] = [
+pub const OBJECT_FIELDS: [&str; 15] = [
     "name",
     "translation",
     "rotation_x",
@@ -45,18 +53,42 @@ pub const OBJECT_FIELDS: [&str; 9] = [
     "scale_y",
     "scale_z",
     "mesh",
+    "hidden",
+    "locked",
+    "material",
+    "modifiers",
+    "camera",
+    "animation",
 ];
 
 /// The field names of a mesh, in declared order.
-pub const MESH_FIELDS: [&str; 8] = [
-    "shape", "width", "depth", "height", "radius", "segments", "rings", "geometry",
+pub const MESH_FIELDS: [&str; 10] = [
+    "shape",
+    "width",
+    "depth",
+    "height",
+    "radius",
+    "segments",
+    "rings",
+    "geometry",
+    "attributes",
+    "recipe",
 ];
+
+/// The field names of a material, in declared order.
+pub const MATERIAL_FIELDS: [&str; 2] = ["name", "settings"];
+
+/// The field names of the scene settings, in declared order.
+pub const SETTINGS_FIELDS: [&str; 1] = ["settings"];
+
+/// The most bytes of a JSON text in a field.
+pub const TEXT_BYTES: u64 = 1 << 20;
 
 /// The shapes of a mesh; the discriminant is the stored code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Shape {
-    /// An edited polygon mesh, stored in `geometry`.
+    /// An edited polygon mesh, stored in `geometry`, or a shape that `recipe` describes.
     Edited = 0,
     /// A box.
     Box = 1,
@@ -68,7 +100,8 @@ pub enum Shape {
     Sphere = 4,
 }
 
-/// The types of a MeshBuilder document, version 1.0 each.
+/// The types of a MeshBuilder document. A minor version only appends optional fields, so a
+/// document of an earlier one opens.
 ///
 /// # Errors
 /// The registry's errors; none occur for these declarations.
@@ -78,12 +111,33 @@ pub fn types() -> Result<TypeRegistry> {
     Ok(registry)
 }
 
-/// Adds the types of [`types`] to `registry`.
-///
-/// # Errors
-/// The registry's errors, such as an already registered type.
-pub fn register(registry: &mut TypeRegistry) -> Result<()> {
-    let [name, translation, rx, ry, rz, sx, sy, sz, mesh] = OBJECT_FIELDS;
+fn text(name: &str) -> FieldDecl {
+    FieldDecl::new(name, ValueType::String).with_bound(Bound::Length { max: TEXT_BYTES })
+}
+
+/// A field that version 1.1 added.
+fn later(field: FieldDecl, aspect: &str) -> FieldDecl {
+    field.optional().in_aspect(aspect).since_minor(1)
+}
+
+fn object_fields() -> Vec<FieldDecl> {
+    let [
+        name,
+        translation,
+        rx,
+        ry,
+        rz,
+        sx,
+        sy,
+        sz,
+        mesh,
+        hidden,
+        locked,
+        material,
+        modifiers,
+        camera,
+        animation,
+    ] = OBJECT_FIELDS;
     let angle = |name: &str| {
         FieldDecl::new(name, ValueType::Quantity(Dimension::ANGLE)).in_aspect("geometry")
     };
@@ -104,7 +158,16 @@ pub fn register(registry: &mut TypeRegistry) -> Result<()> {
             cardinality: Cardinality::Optional,
         },
     };
-    let object = vec![
+    let material_reference = ReferenceSpec {
+        targets: TypeKey::new(MATERIAL).into_iter().collect(),
+        rule: RelationshipRule {
+            strength: Strength::Associative,
+            on_delete: OnDelete::Block,
+            on_copy: OnCopy::ShareTarget,
+            cardinality: Cardinality::Optional,
+        },
+    };
+    vec![
         FieldDecl::new(name, ValueType::String)
             .with_bound(Bound::Length { max: NAME_BYTES })
             .in_aspect("identity"),
@@ -118,8 +181,19 @@ pub fn register(registry: &mut TypeRegistry) -> Result<()> {
         FieldDecl::new(mesh, ValueType::Reference(mesh_reference))
             .optional()
             .in_aspect("geometry"),
-    ];
+        later(FieldDecl::new(hidden, ValueType::Bool), "display"),
+        later(FieldDecl::new(locked, ValueType::Bool), "display"),
+        later(
+            FieldDecl::new(material, ValueType::Reference(material_reference)),
+            "display",
+        ),
+        later(text(modifiers), "geometry"),
+        later(text(camera), "display"),
+        later(text(animation), "animation"),
+    ]
+}
 
+fn mesh_fields() -> Vec<FieldDecl> {
     let [
         shape,
         width,
@@ -129,6 +203,8 @@ pub fn register(registry: &mut TypeRegistry) -> Result<()> {
         segments,
         rings,
         geometry,
+        attributes,
+        recipe,
     ] = MESH_FIELDS;
     let size = |name: &str| {
         FieldDecl::new(name, ValueType::Quantity(Dimension::LENGTH))
@@ -160,7 +236,7 @@ pub fn register(registry: &mut TypeRegistry) -> Result<()> {
         name: ENCODING.to_owned(),
         version: ENCODING_VERSION,
     };
-    let mesh = vec![
+    vec![
         FieldDecl::new(shape, ValueType::Enum(shapes.to_vec())).in_aspect("geometry"),
         size(width),
         size(depth),
@@ -173,13 +249,42 @@ pub fn register(registry: &mut TypeRegistry) -> Result<()> {
         FieldDecl::new(geometry, ValueType::Geometry(encoding))
             .optional()
             .in_aspect("geometry"),
-    ];
+        later(
+            FieldDecl::new(
+                attributes,
+                ValueType::Geometry(GeometryEncoding {
+                    name: attributes::ENCODING.to_owned(),
+                    version: attributes::ENCODING_VERSION,
+                }),
+            ),
+            "geometry",
+        ),
+        later(text(recipe), "geometry"),
+    ]
+}
 
-    let version = SchemaVersion::new(1, 0);
-    for (key, fields, validator) in [
-        (OBJECT, object, check_object as arc_doc::TypeValidator),
-        (MESH, mesh, check_mesh as arc_doc::TypeValidator),
-    ] {
+/// Adds the types of [`types`] to `registry`.
+///
+/// # Errors
+/// The registry's errors, such as an already registered type.
+pub fn register(registry: &mut TypeRegistry) -> Result<()> {
+    let [material_name, material_settings] = MATERIAL_FIELDS;
+    let material = vec![
+        FieldDecl::new(material_name, ValueType::String)
+            .with_bound(Bound::Length { max: NAME_BYTES })
+            .in_aspect("identity"),
+        text(material_settings).in_aspect("display"),
+    ];
+    let settings = SETTINGS_FIELDS.map(|name| text(name).in_aspect("display"));
+
+    let (first, second) = (SchemaVersion::new(1, 0), SchemaVersion::new(1, 1));
+    let types: [(_, _, _, arc_doc::TypeValidator); 4] = [
+        (OBJECT, second, object_fields(), check_object),
+        (MESH, second, mesh_fields(), check_mesh),
+        (MATERIAL, first, material, check_material),
+        (SETTINGS, first, settings.to_vec(), check_settings),
+    ];
+    for (key, version, fields, validator) in types {
         let mut decl = TypeDecl::new(TypeKey::new(key)?, Schema::new(version, fields));
         decl.validators.push(validator);
         registry.register(decl)?;
@@ -215,8 +320,27 @@ fn check_mesh(values: &[Option<Value>]) -> Vec<Finding> {
     finding(MeshData::read(values, &Limits::DEFAULT).map(drop))
 }
 
+fn check_material(values: &[Option<Value>]) -> Vec<Finding> {
+    finding(Material::read(values).map(drop))
+}
+
+fn check_settings(values: &[Option<Value>]) -> Vec<Finding> {
+    finding(SceneSettings::read(values).map(drop))
+}
+
+/// The value of a JSON text of a field.
+pub(crate) fn from_text<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
+    serde_json::from_str(text).map_err(|e| Error::new(codes::SETTINGS_INVALID).with_source(e))
+}
+
+/// The JSON text of a field for `value`.
+pub(crate) fn to_text<T: serde::Serialize>(value: &T) -> Value {
+    // Plain data without maps of other keys than texts: writing it as JSON does not fail.
+    Value::String(serde_json::to_string(value).unwrap_or_default())
+}
+
 /// The fields of a scene object.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SceneObject {
     /// The name.
     pub name: String,
@@ -224,6 +348,18 @@ pub struct SceneObject {
     pub placement: Placement,
     /// The mesh the object draws, if any.
     pub mesh: Option<ObjectId>,
+    /// The object and what is below it are not drawn.
+    pub hidden: bool,
+    /// The object cannot be picked in the viewport.
+    pub locked: bool,
+    /// The material of the faces without one of their own.
+    pub material: Option<ObjectId>,
+    /// What changes the mesh before it is drawn, in order.
+    pub modifiers: Vec<Modifier>,
+    /// The camera the object is, as JSON.
+    pub camera: Option<String>,
+    /// How the object moves over time, as JSON.
+    pub animation: Option<String>,
 }
 
 fn wrong_type() -> Error {
@@ -264,14 +400,27 @@ impl SceneObject {
             Some(Value::F64(sy)),
             Some(Value::F64(sz)),
             mesh,
+            later @ ..,
         ] = values
         else {
             return Err(wrong_type());
         };
-        let mesh = match mesh {
-            None => None,
-            Some(Value::Reference(id)) => Some(*id),
-            Some(_) => return Err(wrong_type()),
+        let reference = |value: &Option<Value>| match value {
+            None => Ok(None),
+            Some(Value::Reference(id)) => Ok(Some(*id)),
+            Some(_) => Err(wrong_type()),
+        };
+        // An object of the first version has no later fields.
+        let later = |index: usize| later.get(index).unwrap_or(&None);
+        let flag = |index| match later(index) {
+            None => Ok(false),
+            Some(Value::Bool(flag)) => Ok(*flag),
+            Some(_) => Err(wrong_type()),
+        };
+        let text = |index| match later(index) {
+            None => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(wrong_type()),
         };
         Ok(Self {
             name: name.clone(),
@@ -280,7 +429,16 @@ impl SceneObject {
                 rotation: Vector3::new(rx.value(), ry.value(), rz.value()),
                 scale: Vector3::new(*sx, *sy, *sz),
             },
-            mesh,
+            mesh: reference(mesh)?,
+            hidden: flag(0)?,
+            locked: flag(1)?,
+            material: reference(later(2))?,
+            modifiers: text(3)?
+                .map(|text| from_text(&text))
+                .transpose()?
+                .unwrap_or_default(),
+            camera: text(4)?,
+            animation: text(5)?,
         })
     }
 
@@ -289,7 +447,15 @@ impl SceneObject {
     pub fn values(&self) -> Vec<Option<Value>> {
         let mut values = vec![Some(Value::String(self.name.clone()))];
         values.extend(placement_values(&self.placement).map(Some));
-        values.push(self.mesh.map(Value::Reference));
+        values.extend([
+            self.mesh.map(Value::Reference),
+            self.hidden.then_some(Value::Bool(true)),
+            self.locked.then_some(Value::Bool(true)),
+            self.material.map(Value::Reference),
+            (!self.modifiers.is_empty()).then(|| to_text(&self.modifiers)),
+            self.camera.clone().map(Value::String),
+            self.animation.clone().map(Value::String),
+        ]);
         values
     }
 }
@@ -314,11 +480,82 @@ pub fn placement_values(placement: &Placement) -> [Value; 7] {
     ]
 }
 
+/// The primitive of the stored code `shape` with exactly its parameters.
+fn read_primitive(shape: u32, parameters: [&Option<Value>; 6]) -> Result<Primitive> {
+    let error = || Error::new(codes::SHAPE_FIELDS);
+    let length = |v: &Quantity| v.value();
+    let count = |v: &i64| u32::try_from(*v).map_err(|_| error());
+    Ok(match (shape, parameters) {
+        (
+            1,
+            [
+                Some(Value::Quantity(width)),
+                Some(Value::Quantity(depth)),
+                Some(Value::Quantity(height)),
+                None,
+                None,
+                None,
+            ],
+        ) => Primitive::Box {
+            width: length(width),
+            depth: length(depth),
+            height: length(height),
+        },
+        (
+            2,
+            [
+                Some(Value::Quantity(width)),
+                Some(Value::Quantity(depth)),
+                None,
+                None,
+                None,
+                None,
+            ],
+        ) => Primitive::Plane {
+            width: length(width),
+            depth: length(depth),
+        },
+        (
+            3,
+            [
+                None,
+                None,
+                Some(Value::Quantity(height)),
+                Some(Value::Quantity(radius)),
+                Some(Value::I64(segments)),
+                None,
+            ],
+        ) => Primitive::Cylinder {
+            radius: length(radius),
+            height: length(height),
+            segments: count(segments)?,
+        },
+        (
+            4,
+            [
+                None,
+                None,
+                None,
+                Some(Value::Quantity(radius)),
+                Some(Value::I64(segments)),
+                Some(Value::I64(rings)),
+            ],
+        ) => Primitive::Sphere {
+            radius: length(radius),
+            segments: count(segments)?,
+            rings: count(rings)?,
+        },
+        _ => return Err(error()),
+    })
+}
+
 /// The content of a mesh object.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MeshData {
     /// A primitive that still follows its parameters.
     Primitive(Primitive),
+    /// A shape that follows the settings of its generator.
+    Generated(Generator),
     /// An edited mesh.
     Edited(PolyMesh),
 }
@@ -340,96 +577,55 @@ impl MeshData {
     /// errors of [`PolyMesh::decode`].
     pub fn read(values: &[Option<Value>], limits: &Limits) -> Result<Self> {
         let error = || Error::new(codes::SHAPE_FIELDS);
-        let [Some(Value::Enum(shape)), parameters @ .., geometry] = values else {
+        let [
+            Some(Value::Enum(shape)),
+            a,
+            b,
+            c,
+            d,
+            e,
+            f,
+            geometry,
+            later @ ..,
+        ] = values
+        else {
             return Err(error());
         };
-        let length = |v: &Quantity| v.value();
-        let count = |v: &i64| u32::try_from(*v).map_err(|_| error());
-        let (primitive, geometry) = match (*shape, parameters, geometry) {
-            (0, [None, None, None, None, None, None], Some(Value::Geometry(bytes))) => {
-                return PolyMesh::decode(&bytes.0, limits).map(Self::Edited);
-            }
-            (
-                1,
-                [
-                    Some(Value::Quantity(width)),
-                    Some(Value::Quantity(depth)),
-                    Some(Value::Quantity(height)),
-                    None,
-                    None,
-                    None,
-                ],
-                geometry,
-            ) => (
-                Primitive::Box {
-                    width: length(width),
-                    depth: length(depth),
-                    height: length(height),
-                },
-                geometry,
-            ),
-            (
-                2,
-                [
-                    Some(Value::Quantity(width)),
-                    Some(Value::Quantity(depth)),
-                    None,
-                    None,
-                    None,
-                    None,
-                ],
-                geometry,
-            ) => (
-                Primitive::Plane {
-                    width: length(width),
-                    depth: length(depth),
-                },
-                geometry,
-            ),
-            (
-                3,
-                [
-                    None,
-                    None,
-                    Some(Value::Quantity(height)),
-                    Some(Value::Quantity(radius)),
-                    Some(Value::I64(segments)),
-                    None,
-                ],
-                geometry,
-            ) => (
-                Primitive::Cylinder {
-                    radius: length(radius),
-                    height: length(height),
-                    segments: count(segments)?,
-                },
-                geometry,
-            ),
-            (
-                4,
-                [
-                    None,
-                    None,
-                    None,
-                    Some(Value::Quantity(radius)),
-                    Some(Value::I64(segments)),
-                    Some(Value::I64(rings)),
-                ],
-                geometry,
-            ) => (
-                Primitive::Sphere {
-                    radius: length(radius),
-                    segments: count(segments)?,
-                    rings: count(rings)?,
-                },
-                geometry,
-            ),
+        let parameters = [a, b, c, d, e, f];
+        // A mesh of the first version has no later fields.
+        let (attributes, recipe) = match later {
+            [] => (&None, &None),
+            [attributes, recipe] => (attributes, recipe),
             _ => return Err(error()),
         };
-        if geometry.is_some() {
-            return Err(error());
+        if let Some(recipe) = recipe {
+            let alone = parameters.iter().all(|p| p.is_none()) && geometry.is_none();
+            return match recipe {
+                Value::String(text) if *shape == 0 && alone && attributes.is_none() => {
+                    let generator: Generator = from_text(text)?;
+                    generator.check()?;
+                    Ok(Self::Generated(generator))
+                }
+                _ => Err(error()),
+            };
         }
-        Ok(Self::Primitive(primitive))
+        match (*shape, parameters, geometry) {
+            (0, [None, None, None, None, None, None], Some(Value::Geometry(bytes))) => {
+                let mesh = PolyMesh::decode(&bytes.0, limits)?;
+                match attributes {
+                    None => Ok(Self::Edited(mesh)),
+                    Some(Value::Geometry(bytes)) => {
+                        let attributes = Attributes::decode(&bytes.0, limits)?;
+                        Ok(Self::Edited(mesh.with_attributes(attributes)))
+                    }
+                    Some(_) => Err(error()),
+                }
+            }
+            (shape, parameters, None) if attributes.is_none() => {
+                read_primitive(shape, parameters).map(Self::Primitive)
+            }
+            _ => Err(error()),
+        }
     }
 
     /// The field values, in the order of [`MESH_FIELDS`].
@@ -438,10 +634,16 @@ impl MeshData {
         let length = |v: f64| Some(Value::Quantity(Quantity::new(v, Dimension::LENGTH)));
         let count = |v: u32| Some(Value::I64(v.into()));
         let shape = |s: Shape| Some(Value::Enum(s as u32));
-        let mut geometry = None;
+        let (mut geometry, mut attributes, mut recipe) = (None, None, None);
         let mut values = match self {
+            Self::Generated(generator) => {
+                recipe = Some(to_text(generator));
+                vec![shape(Shape::Edited), None, None, None, None, None, None]
+            }
             Self::Edited(mesh) => {
                 geometry = Some(Value::Geometry(GeometryBytes(mesh.encode())));
+                attributes = (!mesh.attributes().is_empty())
+                    .then(|| Value::Geometry(GeometryBytes(mesh.attributes().encode())));
                 vec![shape(Shape::Edited), None, None, None, None, None, None]
             }
             Self::Primitive(Primitive::Box {
@@ -493,7 +695,7 @@ impl MeshData {
                 count(*rings),
             ],
         };
-        values.push(geometry);
+        values.extend([geometry, attributes, recipe]);
         values
     }
 
@@ -505,6 +707,7 @@ impl MeshData {
     pub fn mesh(self, id: ObjectId, limits: &Limits) -> Result<PolyMesh> {
         match self {
             Self::Primitive(primitive) => primitive.mesh(id.as_u128(), limits),
+            Self::Generated(generator) => generator.mesh(id.as_u128(), limits),
             Self::Edited(mesh) => Ok(mesh),
         }
     }
@@ -586,8 +789,8 @@ pub fn world_matrix(snapshot: &Snapshot, id: ObjectId) -> Result<Matrix> {
         .ok_or_else(|| Error::new(codes::TRANSFORM_OUT_OF_RANGE))
 }
 
-/// The mesh the scene object `id` draws, in its own coordinates; `None` for an object without
-/// a mesh.
+/// The mesh of the scene object `id` that commands edit, in its own coordinates; `None` for an
+/// object without a mesh. [`evaluated`] is the one it draws.
 ///
 /// # Errors
 /// The errors of [`SceneObject::of`] and [`MeshData::of`].
@@ -598,6 +801,33 @@ pub fn mesh_of(snapshot: &Snapshot, id: ObjectId, limits: &Limits) -> Result<Opt
     MeshData::of(snapshot, mesh, limits)?
         .mesh(mesh, limits)
         .map(Some)
+}
+
+/// The mesh the scene object `id` draws: the one of [`mesh_of`] after its modifiers.
+///
+/// # Errors
+/// The errors of [`mesh_of`] and of a modifier.
+// shortcut: evaluated again for every caller, cache by revision when stacks get slow.
+pub fn evaluated(snapshot: &Snapshot, id: ObjectId, limits: &Limits) -> Result<Option<PolyMesh>> {
+    let Some(mesh) = mesh_of(snapshot, id, limits)? else {
+        return Ok(None);
+    };
+    let modifiers = SceneObject::of(snapshot, id)?.modifiers;
+    crate::modifier::apply_all(&modifiers, mesh, limits).map(Some)
+}
+
+/// Whether the scene object `id` is drawn: neither it nor one above it is hidden.
+///
+/// # Errors
+/// The errors of [`ancestors`].
+pub fn is_visible(snapshot: &Snapshot, id: ObjectId) -> Result<bool> {
+    let chain = std::iter::once(id).chain(ancestors(snapshot, id)?);
+    for object in chain {
+        if SceneObject::of(snapshot, object)?.hidden {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// `wanted` when no sibling below `parent` has that name, else `wanted` with the first free
@@ -657,12 +887,21 @@ mod tests {
         ];
         let mut all: Vec<MeshData> = primitives.into_iter().map(MeshData::Primitive).collect();
         let edited = primitives[0].mesh(1, &Limits::STRICT).unwrap();
-        all.push(MeshData::Edited(edited));
+        all.push(MeshData::Edited(edited.clone()));
+        let mut marks = Attributes::default();
+        let sharp = crate::attributes::EdgeAttributes {
+            sharp: true,
+            ..Default::default()
+        };
+        marks.set_edge([edited.vertices()[0].0, edited.vertices()[1].0], sharp);
+        all.push(MeshData::Edited(edited.with_attributes(marks)));
+        all.push(MeshData::Generated(Generator::default()));
         for data in &all {
             let values = data.values();
             assert_eq!(&MeshData::read(&values, &Limits::STRICT).unwrap(), data);
             assert!(check_mesh(&values).is_empty());
-            // Any field too few or too many breaks the shape.
+            assert_eq!(MESH_FIELDS.len(), values.len());
+            // Any field too few or too many breaks the shape; attributes are a mesh's own choice.
             for (index, other) in all[4]
                 .values()
                 .into_iter()
@@ -670,8 +909,9 @@ mod tests {
                 .enumerate()
             {
                 let mut changed = values.clone();
-                let slot = &mut changed[index % MESH_FIELDS.len()];
-                if slot.is_some() != other.is_some() {
+                let field = index % MESH_FIELDS.len();
+                let slot = &mut changed[field];
+                if field < 8 && slot.is_some() != other.is_some() {
                     *slot = other;
                     assert_eq!(check_mesh(&changed).len(), 1, "{data:?}, field {index}");
                 }
@@ -687,7 +927,7 @@ mod tests {
                 scale,
                 ..Placement::default()
             },
-            mesh: None,
+            ..SceneObject::default()
         };
         assert!(check_object(&object(Vector3::new(1.0, -1.0, 0.5)).values()).is_empty());
         let found = check_object(&object(Vector3::new(1.0, 0.0, 1.0)).values());

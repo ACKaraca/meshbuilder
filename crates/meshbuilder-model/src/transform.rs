@@ -53,6 +53,30 @@ impl Matrix {
         }
     }
 
+    /// The map that moves by `way`.
+    #[must_use]
+    pub fn translation(way: Vector3) -> Self {
+        Self {
+            linear: Matrix3::identity(),
+            offset: way,
+        }
+    }
+
+    /// The map that turns by `angle` about the line through `pivot` along the unit vector
+    /// `axis`, counterclockwise seen from its tip.
+    #[must_use]
+    pub fn rotation(pivot: Point3, axis: Vector3, angle: f64) -> Self {
+        let (sin, cos) = angle.sin_cos();
+        let turn =
+            |v: Vector3| v * cos + axis.cross(&v) * sin + axis * (axis.dot(&v) * (1.0 - cos));
+        let linear =
+            Matrix3::from_columns(&[turn(Vector3::x()), turn(Vector3::y()), turn(Vector3::z())]);
+        Self {
+            linear,
+            offset: pivot.coords - linear * pivot.coords,
+        }
+    }
+
     /// The image of a point.
     #[must_use]
     pub fn point(&self, p: &Point3) -> Point3 {

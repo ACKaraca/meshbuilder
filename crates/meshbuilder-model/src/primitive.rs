@@ -57,7 +57,7 @@ pub enum Primitive {
 }
 
 /// The points of a circle of `radius` at height `z`, counterclockwise seen from above.
-fn circle(radius: f64, z: f64, segments: u32) -> impl Iterator<Item = Point3> {
+pub(crate) fn circle(radius: f64, z: f64, segments: u32) -> impl Iterator<Item = Point3> {
     (0..segments).map(move |i| {
         let (sin, cos) = (TAU * f64::from(i) / f64::from(segments)).sin_cos();
         Point3::new(radius * cos, radius * sin, z)
@@ -132,20 +132,31 @@ impl Primitive {
                 (points, faces)
             }
         };
-        let mut ids = IdSpace::default();
-        // Even ordinals for vertices and odd ones for faces: the two never share an identifier.
-        let vertices = (0..)
-            .step_by(2)
-            .zip(points)
-            .map(|(n, p)| Ok((ids.derive(operation, Inputs::Ordered(&[]), n)?, p)))
-            .collect::<Result<Vec<_>>>()?;
-        let faces = (1..)
-            .step_by(2)
-            .zip(faces)
-            .map(|(n, f)| Ok((ids.derive(operation, Inputs::Ordered(&[]), n)?, f)))
-            .collect::<Result<Vec<_>>>()?;
-        PolyMesh::new(vertices, faces, limits)
+        assemble(operation, points, faces, limits)
     }
+}
+
+/// The mesh of the points and faces a shape is made of. Identifiers derive from `operation` and
+/// the place in the lists.
+pub(crate) fn assemble(
+    operation: u128,
+    points: Vec<Point3>,
+    faces: Vec<Vec<u32>>,
+    limits: &Limits,
+) -> Result<PolyMesh> {
+    let mut ids = IdSpace::default();
+    // Even ordinals for vertices and odd ones for faces: the two never share an identifier.
+    let vertices = (0..)
+        .step_by(2)
+        .zip(points)
+        .map(|(n, p)| Ok((ids.derive(operation, Inputs::Ordered(&[]), n)?, p)))
+        .collect::<Result<Vec<_>>>()?;
+    let faces = (1..)
+        .step_by(2)
+        .zip(faces)
+        .map(|(n, f)| Ok((ids.derive(operation, Inputs::Ordered(&[]), n)?, f)))
+        .collect::<Result<Vec<_>>>()?;
+    PolyMesh::new(vertices, faces, limits)
 }
 
 /// The corners of a rectangle at height `z`, counterclockwise seen from above.

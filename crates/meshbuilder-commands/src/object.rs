@@ -4,13 +4,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use arc_base::math::{Point3, Vector3};
-use arc_base::{Dimension, Error, ObjectId, Quantity, Result};
+use arc_base::{Dimension, Error, ObjectId, Quantity, Result, Tolerance};
 use arc_command::{CommandSpec, Context, IdParam, QuantityParam, Registry};
-use arc_doc::{FieldPath, Header, Txn, TypeKey, Value, ValueType};
+use arc_doc::{FieldPath, Header, Snapshot, Txn, TypeKey, Value, ValueType};
+use meshbuilder_model::edit::middle;
+use meshbuilder_model::error::codes::SHAPE_FIELDS;
+use meshbuilder_model::generator::Generator;
 use meshbuilder_model::scene::{
     self, MESH, MeshData, OBJECT, OBJECT_FIELDS, SceneObject, Shape, placement_values,
 };
-use meshbuilder_model::transform::Placement;
+use meshbuilder_model::transform::{Matrix, Placement};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +32,10 @@ pub const PARENT: &str = "meshbuilder.object.parent";
 pub const SET_FIELD: &str = "meshbuilder.object.set_field";
 /// Moves objects in the scene.
 pub const MOVE_OBJECTS: &str = "meshbuilder.object.move";
+/// Turns objects in the scene.
+pub const ROTATE_OBJECTS: &str = "meshbuilder.object.rotate";
+/// Scales objects.
+pub const SCALE_OBJECTS: &str = "meshbuilder.object.scale";
 /// Copies objects with their meshes.
 pub const DUPLICATE: &str = "meshbuilder.object.duplicate";
 /// Deletes objects.
@@ -46,6 +53,8 @@ pub enum ShapeParam {
     Cylinder,
     /// A sphere: `radius`, `segments` and `rings`.
     Sphere,
+    /// A cone: `radius`, `top_radius`, `height` and `segments`.
+    Cone,
 }
 
 /// Parameters of [`CREATE`]. A size of another shape is refused.
@@ -73,6 +82,9 @@ pub struct Create {
     /// The radius; 0.5 m by default.
     #[serde(default)]
     pub radius: Option<QuantityParam>,
+    /// The radius at the top of a cone; 0 by default, which ends in a point.
+    #[serde(default)]
+    pub top_radius: Option<QuantityParam>,
     /// The faces around the axis, 3 to 1024; 32 by default.
     #[serde(default)]
     pub segments: Option<u32>,
@@ -115,6 +127,33 @@ fn create_object(
     Ok(id)
 }
 
+/// The generator of a shape that is not one of the first four, with the sizes `p` gives.
+fn generated(ctx: &Context<'_>, shape: &str, p: &Create) -> Result<MeshData> {
+    let mut settings = serde_json::Map::new();
+    settings.insert("shape".into(), shape.into());
+    for (name, given) in [
+        ("width", &p.width),
+        ("depth", &p.depth),
+        ("height", &p.height),
+        ("radius", &p.radius),
+        ("top_radius", &p.top_radius),
+    ] {
+        if let Some(given) = given {
+            let value = quantity(ctx, given, Dimension::LENGTH)?.value();
+            settings.insert(name.into(), value.into());
+        }
+    }
+    for (name, given) in [("segments", p.segments), ("rings", p.rings)] {
+        if let Some(given) = given {
+            settings.insert(name.into(), given.into());
+        }
+    }
+    let generator: Generator = serde_json::from_value(settings.into())
+        .map_err(|e| Error::new(SHAPE_FIELDS).with_source(e))?;
+    generator.check()?;
+    Ok(MeshData::Generated(generator))
+}
+
 fn create(ctx: &mut Context<'_>, p: Create) -> Result<Created> {
     // The used sizes take their default; an unused one stays as given and fails the shape check.
     let used: &[&str] = match p.shape {
@@ -122,6 +161,7 @@ fn create(ctx: &mut Context<'_>, p: Create) -> Result<Created> {
         ShapeParam::Plane => &["width", "depth"],
         ShapeParam::Cylinder => &["radius", "height", "segments"],
         ShapeParam::Sphere => &["radius", "segments", "rings"],
+        ShapeParam::Cone => &[],
     };
     let length = |name: &str, given: &Option<QuantityParam>, default: f64| {
         let default = used.contains(&name).then_some(QuantityParam::Si(default));
@@ -139,6 +179,12 @@ fn create(ctx: &mut Context<'_>, p: Create) -> Result<Created> {
         ShapeParam::Plane => (Shape::Plane, "Plane"),
         ShapeParam::Cylinder => (Shape::Cylinder, "Cylinder"),
         ShapeParam::Sphere => (Shape::Sphere, "Sphere"),
+        ShapeParam::Cone => (Shape::Edited, "Cone"),
+    };
+    let generator = match p.shape {
+        ShapeParam::Cone => Some(generated(ctx, "cone", &p)?),
+        _ if p.top_radius.is_some() => return Err(Error::new(SHAPE_FIELDS)),
+        _ => None,
     };
     let values = vec![
         Some(Value::Enum(shape as u32)),
@@ -149,7 +195,10 @@ fn create(ctx: &mut Context<'_>, p: Create) -> Result<Created> {
         count("segments", p.segments, 32),
         count("rings", p.rings, 16),
         None,
+        None,
+        None,
     ];
+    let values = generator.map_or(values, |generator| generator.values());
     let mesh: ObjectId = ctx.new_id();
     ctx.txn()?.create(MESH, mesh, Header::default(), values)?;
     let object = SceneObject {
@@ -159,6 +208,7 @@ fn create(ctx: &mut Context<'_>, p: Create) -> Result<Created> {
             ..Placement::default()
         },
         mesh: Some(mesh),
+        ..SceneObject::default()
     };
     let id = create_object(ctx, None, object)?;
     Ok(Created {
@@ -298,8 +348,8 @@ pub struct SetField {
     /// The scene objects or meshes; each must have the field.
     #[schemars(length(min = 1, max = 10000))]
     pub objects: Vec<IdParam>,
-    /// The field: `name`, `translation`, `rotation_x` to `rotation_z` or `scale_x` to `scale_z`
-    /// of an object; `width`, `depth`, `height`, `radius`, `segments` or `rings` of a mesh.
+    /// The field: `name`, `translation`, `rotation_x` to `rotation_z`, `scale_x` to `scale_z`,
+    /// `hidden` or `locked` of an object; `width`, `depth`, `height`, `radius`, `segments` or `rings` of a mesh.
     #[schemars(length(max = 64))]
     pub field: String,
     /// The value: a text for the name, `[x, y, z]` in meters for the translation, a number in
@@ -317,6 +367,7 @@ fn field_value(
     let read = || -> Option<Result<Value>> {
         Some(Ok(match value_type {
             ValueType::String => Value::String(json.as_str()?.to_owned()),
+            ValueType::Bool => Value::Bool(json.as_bool()?),
             ValueType::F64 => Value::F64(json.as_f64()?),
             ValueType::I64 => Value::I64(json.as_i64()?),
             ValueType::Quantity(dimension) => {
@@ -397,20 +448,137 @@ fn top_targets(ctx: &mut Context<'_>, named: &[IdParam]) -> Result<Vec<ObjectId>
 }
 
 fn move_objects(ctx: &mut Context<'_>, p: MoveObjects) -> Result<Changed> {
-    let ids = top_targets(ctx, &p.objects)?;
-    let txn = ctx.txn()?;
-    for id in &ids {
-        let from = SceneObject::of(txn.snapshot(), *id)?.placement;
-        let mut to = from;
-        to.translation += match scene::ancestors(txn.snapshot(), *id)?.first() {
-            Some(parent) => scene::world_matrix(txn.snapshot(), *parent)?
+    let way = Matrix::translation(Vector3::from(p.translation));
+    place_objects(ctx, &p.objects, None, true, |world, _| way.after(world))
+}
+
+/// Parameters of [`ROTATE_OBJECTS`].
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RotateObjects {
+    /// The angle, counterclockwise seen from the tip of the axis.
+    pub angle: QuantityParam,
+    /// The direction of the axis in the scene; Z by default.
+    #[serde(default = "up")]
+    pub axis: [f64; 3],
+    /// A point of the axis in the scene; the middle of the objects by default.
+    #[serde(default)]
+    pub pivot: Option<[f64; 3]>,
+    /// Whether each object turns about its own origin instead.
+    #[serde(default)]
+    pub individual: bool,
+    /// The scene objects; the selection when empty. What is below an object turns with it.
+    #[serde(default)]
+    #[schemars(length(max = 100_000))]
+    pub objects: Vec<IdParam>,
+}
+
+const fn up() -> [f64; 3] {
+    [0.0, 0.0, 1.0]
+}
+
+/// Parameters of [`SCALE_OBJECTS`].
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScaleObjects {
+    /// The factors along the axes of each object; none is zero.
+    pub factors: [f64; 3],
+    /// The point of the scene that stays; the middle of the objects by default.
+    #[serde(default)]
+    pub pivot: Option<[f64; 3]>,
+    /// Whether each object keeps its own origin instead.
+    #[serde(default)]
+    pub individual: bool,
+    /// The scene objects; the selection when empty. What is below an object is scaled with it.
+    #[serde(default)]
+    #[schemars(length(max = 100_000))]
+    pub objects: Vec<IdParam>,
+}
+
+/// The scene matrix of each of `objects`.
+fn worlds(snapshot: &Snapshot, objects: &[ObjectId]) -> Result<Vec<(ObjectId, Matrix)>> {
+    let of = |id: &ObjectId| Ok((*id, scene::world_matrix(snapshot, *id)?));
+    objects.iter().map(of).collect()
+}
+
+/// The placements of `objects` after `change`, which gets the scene matrix of an object and the
+/// point that stays: its own origin when `individual`, else `pivot` or the middle of the origins.
+/// The objects stand side by side: none is below another one.
+///
+/// # Errors
+/// The errors of [`scene::world_matrix`] and [`Placement::from_matrix`].
+pub fn changed_placements(
+    snapshot: &Snapshot,
+    objects: &[ObjectId],
+    pivot: Option<Point3>,
+    individual: bool,
+    change: impl Fn(&Matrix, Point3) -> Matrix,
+) -> Result<Vec<(ObjectId, Placement)>> {
+    let worlds = worlds(snapshot, objects)?;
+    let origins: Vec<Point3> = worlds
+        .iter()
+        .map(|(_, m)| m.point(&Point3::origin()))
+        .collect();
+    let pivot = pivot.unwrap_or_else(|| middle(&origins));
+    let placements = worlds.iter().zip(origins).map(|((id, world), origin)| {
+        let to = change(world, if individual { origin } else { pivot });
+        let local = match scene::ancestors(snapshot, *id)?.first() {
+            Some(parent) => scene::world_matrix(snapshot, *parent)?
                 .inverse()?
-                .vector(&Vector3::from(p.translation)),
-            None => Vector3::from(p.translation),
+                .after(&to),
+            None => to,
         };
-        write_placement(txn, *id, &from, &to)?;
+        Ok((*id, Placement::from_matrix(&local)?))
+    });
+    placements.collect()
+}
+
+fn place_objects(
+    ctx: &mut Context<'_>,
+    named: &[IdParam],
+    pivot: Option<[f64; 3]>,
+    individual: bool,
+    change: impl Fn(&Matrix, Point3) -> Matrix,
+) -> Result<Changed> {
+    let ids = top_targets(ctx, named)?;
+    let txn = ctx.txn()?;
+    let snapshot = txn.snapshot().clone();
+    let pivot = pivot.map(Point3::from);
+    for (id, to) in changed_placements(&snapshot, &ids, pivot, individual, change)? {
+        let from = SceneObject::of(&snapshot, id)?.placement;
+        write_placement(txn, id, &from, &to)?;
     }
     Ok(Changed { objects: ids.len() })
+}
+
+fn rotate_objects(ctx: &mut Context<'_>, p: RotateObjects) -> Result<Changed> {
+    let angle = quantity(ctx, &p.angle, Dimension::ANGLE)?.value();
+    let axis = Vector3::from(p.axis)
+        .try_normalize(Tolerance::DEFAULT.angular)
+        .ok_or_else(|| Error::new(codes::FIELD_VALUE).with_arg("field", "axis"))?;
+    place_objects(ctx, &p.objects, p.pivot, p.individual, |world, pivot| {
+        Matrix::rotation(pivot, axis, angle).after(world)
+    })
+}
+
+fn scale_objects(ctx: &mut Context<'_>, p: ScaleObjects) -> Result<Changed> {
+    let factors = Vector3::from(p.factors);
+    place_objects(ctx, &p.objects, p.pivot, p.individual, |world, pivot| {
+        scaled(world, pivot, factors)
+    })
+}
+
+/// `world` scaled by `factors` along its own axes, with its origin moved away from `pivot`.
+#[must_use]
+pub fn scaled(world: &Matrix, pivot: Point3, factors: Vector3) -> Matrix {
+    let own = Placement {
+        scale: factors,
+        ..Placement::default()
+    };
+    let origin = world.point(&Point3::origin());
+    let to = pivot + (origin - pivot).component_mul(&factors);
+    let shift = Matrix::translation(to - origin);
+    shift.after(&world.after(&own.matrix()))
 }
 
 /// Parameters of [`DUPLICATE`].
@@ -560,6 +728,18 @@ const MOVE_OBJECTS_LABEL: Message = Message {
 const MOVE_OBJECTS_DESCRIPTION: Message = Message {
     message_id: "mb-cmd-object-move-description",
 };
+const ROTATE_OBJECTS_LABEL: Message = Message {
+    message_id: "mb-cmd-object-rotate",
+};
+const ROTATE_OBJECTS_DESCRIPTION: Message = Message {
+    message_id: "mb-cmd-object-rotate-description",
+};
+const SCALE_OBJECTS_LABEL: Message = Message {
+    message_id: "mb-cmd-object-scale",
+};
+const SCALE_OBJECTS_DESCRIPTION: Message = Message {
+    message_id: "mb-cmd-object-scale-description",
+};
 const DUPLICATE_LABEL: Message = Message {
     message_id: "mb-cmd-object-duplicate",
 };
@@ -635,6 +815,28 @@ pub fn register(registry: &mut Registry) -> Result<()> {
         )
         .with_positional(["translation"])
         .with_example(serde_json::json!({"translation": [1, 0, 0]})),
+    )?;
+    edit(
+        registry,
+        CommandSpec::new(
+            ROTATE_OBJECTS,
+            ROTATE_OBJECTS_LABEL.message_id,
+            ROTATE_OBJECTS_DESCRIPTION.message_id,
+            rotate_objects,
+        )
+        .with_positional(["angle"])
+        .with_example(serde_json::json!({"angle": "45 deg"})),
+    )?;
+    edit(
+        registry,
+        CommandSpec::new(
+            SCALE_OBJECTS,
+            SCALE_OBJECTS_LABEL.message_id,
+            SCALE_OBJECTS_DESCRIPTION.message_id,
+            scale_objects,
+        )
+        .with_positional(["factors"])
+        .with_example(serde_json::json!({"factors": [2, 2, 2]})),
     )?;
     edit(
         registry,

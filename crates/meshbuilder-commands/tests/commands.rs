@@ -11,10 +11,11 @@ use arc_command::UndoBehavior;
 use arc_doc::compare;
 use common::{Env, id};
 use meshbuilder_commands::mesh::{
-    DELETE_COMPONENTS, EXTRUDE, FACES, INSET, LOOP, MERGE, MOVE, SUBDIVIDE,
+    DELETE_COMPONENTS, EXTRUDE, FACES, INSET, LOOP, MERGE, MOVE, ROTATE, SCALE, SUBDIVIDE,
 };
 use meshbuilder_commands::object::{
-    CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, PARENT, SET_FIELD, TRANSFORM,
+    CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, PARENT, ROTATE_OBJECTS, SCALE_OBJECTS,
+    SET_FIELD, TRANSFORM,
 };
 use meshbuilder_io::{EXPORT_MESH, IMPORT_MESH};
 use meshbuilder_model::scene::{self, MESH, OBJECT, SceneObject};
@@ -75,12 +76,28 @@ fn undo_and_redo_restore_every_command_exactly() {
             json!({"id": a["id"], "faces": [face], "translation": [0, 0, 1]}),
         ),
         (SUBDIVIDE, json!({"id": a["id"], "faces": [face]})),
-        (LOOP, json!({"id": a["id"], "edge": edge, "factor": 0.3})),
+        (LOOP, json!({"id": a["id"], "edges": [edge], "factor": 0.3})),
         (MERGE, json!({"id": a["id"], "vertices": edge})),
         (DELETE_COMPONENTS, json!({"id": a["id"], "edges": [edge]})),
         (
             MOVE_OBJECTS,
             json!({"objects": [a["id"], b["id"]], "translation": [1, 0, 0]}),
+        ),
+        (
+            ROTATE_OBJECTS,
+            json!({"objects": [a["id"], b["id"]], "angle": "30 deg"}),
+        ),
+        (
+            SCALE_OBJECTS,
+            json!({"objects": [a["id"]], "factors": [1, 2, 1]}),
+        ),
+        (
+            ROTATE,
+            json!({"id": a["id"], "faces": [face], "angle": "30 deg"}),
+        ),
+        (
+            SCALE,
+            json!({"id": a["id"], "faces": [face], "factors": [2, 2, 2]}),
         ),
         (DUPLICATE, json!({"objects": [a["id"], b["id"]]})),
         (DELETE, json!({"objects": [a["id"]]})),
@@ -234,7 +251,34 @@ fn objects_move_in_the_scene_and_copies_stand_on_their_own() {
         env.code(DELETE_COMPONENTS, nothing.clone()),
         "mb.cmd.nothing_named"
     );
-    assert_eq!(env.code(LOOP, nothing), "mb.cmd.nothing_named");
+    assert_eq!(env.code(LOOP, nothing), "mb.cmd.no_edges");
+}
+
+#[test]
+fn objects_turn_and_scale_about_their_middle_a_point_or_their_own_origin() {
+    let mut env = Env::new();
+    let a = env.run(CREATE, json!({"shape": "box"}));
+    let b = env.run(CREATE, json!({"shape": "box", "position": [2, 0, 0]}));
+    let both = json!([a["id"], b["id"]]);
+    let near = |env: &Env, object: &Value, point: [f64; 3], place: [f64; 3]| {
+        let matrix = scene::world_matrix(&env.snapshot(), id(object)).unwrap();
+        let found = matrix.point(&Point3::from(point));
+        assert!((found - Point3::from(place)).norm() < 1e-9, "{found:?}");
+    };
+    env.run(ROTATE_OBJECTS, json!({"objects": both, "angle": "90 deg"}));
+    near(&env, &a["id"], [0.0; 3], [1.0, -1.0, 0.0]);
+    near(&env, &b["id"], [1.0, 0.0, 0.0], [1.0, 2.0, 0.0]);
+    // Along their own axes: X of the turned box is Y of the scene.
+    env.run(
+        SCALE_OBJECTS,
+        json!({"objects": both, "factors": [3, 1, 1], "individual": true}),
+    );
+    near(&env, &b["id"], [1.0, 0.0, 0.0], [1.0, 4.0, 0.0]);
+    env.run(
+        SCALE_OBJECTS,
+        json!({"objects": [b["id"]], "factors": [2, 2, 2], "pivot": [0, 0, 0]}),
+    );
+    near(&env, &b["id"], [0.0; 3], [2.0, 2.0, 0.0]);
 }
 
 #[test]
@@ -368,7 +412,7 @@ fn values_that_do_not_fit_are_refused() {
         (
             INSET,
             json!({"id": object, "distance": "1 kg"}),
-            "solve.expr.dimension_mismatch",
+            "cmd.params.invalid",
         ),
         (
             INSET,

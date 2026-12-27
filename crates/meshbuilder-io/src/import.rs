@@ -469,6 +469,7 @@ fn import(ctx: &mut Context<'_>, p: ImportParams) -> Result<Imported> {
             name,
             placement: Placement::default(),
             mesh: Some(mesh_id),
+            ..SceneObject::default()
         };
         let txn = ctx.txn()?;
         let values = MeshData::Edited(mesh).values();

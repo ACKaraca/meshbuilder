@@ -1,0 +1,162 @@
+//! Deleting and merging components.
+
+use std::collections::BTreeSet;
+
+use arc_base::math::Point3;
+use arc_base::{Error, Limits, Result};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::edit::{Edit, key, middle};
+use crate::error::codes;
+use crate::mesh::{PolyMesh, sides};
+use crate::operation::{Changed, Operation, Selection, Takes};
+
+/// Deletes the picked faces, the faces at the picked edges and vertices, and the vertices no
+/// face uses any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Delete {}
+
+impl Operation for Delete {
+    const NAME: &'static str = "delete";
+    const TAKES: Takes = Takes::Any;
+
+    fn apply(
+        &self,
+        mesh: &PolyMesh,
+        picked: &Selection,
+        operation: u128,
+        limits: &Limits,
+    ) -> Result<Changed> {
+        let edges = Selection {
+            faces: BTreeSet::new(),
+            ..picked.clone()
+        }
+        .edge_indices(mesh);
+        let vertices = Selection::of_vertices(picked.vertices.iter().copied()).vertex_indices(mesh);
+        let faces = picked.face_indices(mesh);
+        let mut edit = Edit::new(mesh, operation);
+        for (index, (_, corners)) in mesh.faces().iter().enumerate() {
+            if faces.contains(&index)
+                || corners.iter().any(|v| vertices.contains(v))
+                || sides(corners).any(|side| edges.contains(&key(side)))
+            {
+                edit.remove(index);
+            }
+        }
+        Ok(Changed::new(edit.finish(limits)?, Selection::default()))
+    }
+}
+
+/// Where merged vertices meet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub enum MergeAt {
+    /// In their middle.
+    #[default]
+    Center,
+    /// At the first one in the mesh.
+    First,
+    /// At the last one in the mesh.
+    Last,
+}
+
+/// Merges the picked vertices into one, which keeps the identifier of the first one in the mesh.
+/// Faces left with fewer than three corners disappear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Merge {
+    /// Where the vertices meet.
+    pub at: MergeAt,
+}
+
+impl Operation for Merge {
+    const NAME: &'static str = "merge";
+    const TAKES: Takes = Takes::Vertices;
+
+    fn apply(
+        &self,
+        mesh: &PolyMesh,
+        picked: &Selection,
+        operation: u128,
+        limits: &Limits,
+    ) -> Result<Changed> {
+        let merged = picked.vertex_indices(mesh);
+        let (Some(first), Some(last)) = (merged.first(), merged.last()) else {
+            return Err(Error::new(codes::MERGE_TOO_FEW));
+        };
+        if first == last {
+            return Err(Error::new(codes::MERGE_TOO_FEW));
+        }
+        let mut edit = Edit::new(mesh, operation);
+        let points: Vec<Point3> = merged.iter().map(|v| edit.position(*v)).collect();
+        let place = match self.at {
+            MergeAt::Center => middle(&points),
+            MergeAt::First => edit.position(*first),
+            MergeAt::Last => edit.position(*last),
+        };
+        edit.set_position(*first, place);
+        join(&mut edit, |v| if merged.contains(&v) { *first } else { v });
+        let picked = Selection::of_vertices([edit.vertex_id(*first)]);
+        Ok(Changed::new(edit.finish(limits)?, picked))
+    }
+}
+
+/// Puts the vertex `target(v)` in the place of every corner `v`.
+pub(crate) fn join(edit: &mut Edit<'_>, target: impl Fn(u32) -> u32) {
+    for (index, (_, corners)) in edit.source().faces().iter().enumerate() {
+        let ring: Vec<u32> = corners.iter().map(|v| target(*v)).collect();
+        if ring != *corners {
+            for side in sides(corners) {
+                edit.mark(side, side.map(&target));
+            }
+            edit.set_corners(index, ring);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use super::super::testing::{counts, cube, edges, refused, run};
+    use super::*;
+    use crate::identity::ComponentId;
+
+    #[test]
+    fn deleting_takes_the_faces_around_and_leaves_no_loose_vertex() {
+        let cube = cube();
+        let corner = cube.vertices()[0].0;
+        let cut = run(&Delete {}, &cube, &Selection::of_vertices([corner])).mesh;
+        assert_eq!(counts(&cut), (7, 3, 6));
+        assert!(cut.vertices().iter().all(|(id, _)| *id != corner));
+        let cut = run(&Delete {}, &cube, &Selection::of_edges([edges(&cube)[0]])).mesh;
+        assert_eq!(counts(&cut), (8, 4, 6));
+        let all = Selection::of_faces(cube.faces().iter().map(|(id, _)| *id));
+        assert_eq!(refused(&Delete {}, &cube, &all), "mb.model.mesh_empty");
+    }
+
+    #[test]
+    fn merging_an_edge_leaves_triangles_and_a_folded_face_is_refused() {
+        let cube = cube();
+        let ids = |list: &[u32]| -> Selection {
+            let ids = list.iter().map(|v| cube.vertices()[*v as usize].0);
+            Selection::of_vertices(ids.collect::<Vec<ComponentId>>())
+        };
+        let merge = Merge::default();
+        let merged = run(&merge, &cube, &ids(&cube.edges().all[0]));
+        assert_eq!(merged.picked.vertices.len(), 1);
+        assert_eq!(counts(&merged.mesh), (7, 6, 0));
+        let triangles = merged.mesh.faces().iter().filter(|(_, c)| c.len() == 3);
+        assert_eq!(triangles.count(), 2);
+        // Every corner of one face: the face goes, the box becomes a pyramid.
+        let pyramid = run(&merge, &cube, &ids(&cube.faces()[0].1)).mesh;
+        assert_eq!(counts(&pyramid), (5, 5, 0));
+        let ring = &cube.faces()[0].1;
+        let across = refused(&merge, &cube, &ids(&[ring[0], ring[2]]));
+        assert_eq!(across, "mb.model.face_degenerate");
+        assert_eq!(refused(&merge, &cube, &ids(&[0])), "mb.model.merge_too_few");
+    }
+}

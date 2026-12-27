@@ -23,6 +23,24 @@ pub mod codes {
         category: Category::InvalidInput,
         message_id: "mb-cmd-nothing-named",
     };
+    /// The command needs faces and got none.
+    pub const NO_FACES: ErrorCode = ErrorCode {
+        code: "mb.cmd.no_faces",
+        category: Category::InvalidInput,
+        message_id: "mb-cmd-no-faces",
+    };
+    /// The command needs edges and got none.
+    pub const NO_EDGES: ErrorCode = ErrorCode {
+        code: "mb.cmd.no_edges",
+        category: Category::InvalidInput,
+        message_id: "mb-cmd-no-edges",
+    };
+    /// The command works on one object and several are selected.
+    pub const NOT_ONE_OBJECT: ErrorCode = ErrorCode {
+        code: "mb.cmd.not_one_object",
+        category: Category::InvalidInput,
+        message_id: "mb-cmd-not-one-object",
+    };
     /// The field of the argument `field` does not exist or changes only through its command.
     pub const FIELD_NOT_EDITABLE: ErrorCode = ErrorCode {
         code: "mb.cmd.field_not_editable",
@@ -41,6 +59,9 @@ pub mod codes {
         NO_OBJECTS,
         NO_MESH,
         NOTHING_NAMED,
+        NO_FACES,
+        NO_EDGES,
+        NOT_ONE_OBJECT,
         FIELD_NOT_EDITABLE,
         FIELD_VALUE,
     ];

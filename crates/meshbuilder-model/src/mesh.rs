@@ -9,6 +9,7 @@ use arc_base::math::{Point2, Point3, Vector3};
 use arc_base::{Error, Limits, Result, Tolerance};
 use arc_mesh::TriMesh;
 
+use crate::attributes::Attributes;
 use crate::error::codes;
 use crate::identity::ComponentId;
 use crate::transform::Matrix;
@@ -35,6 +36,7 @@ const CORNER_BYTES: u64 = 4;
 pub struct PolyMesh {
     vertices: Vec<(ComponentId, Point3)>,
     faces: Vec<(ComponentId, Vec<u32>)>,
+    attributes: Attributes,
 }
 
 /// The edges of a mesh as pairs of vertex indices, lower index first, in increasing order.
@@ -102,7 +104,39 @@ impl PolyMesh {
                 return Err(invalid("vertex_index"));
             }
         }
-        Ok(Self { vertices, faces })
+        Ok(Self {
+            vertices,
+            faces,
+            attributes: Attributes::default(),
+        })
+    }
+
+    /// The materials, shading, texture coordinates and edge marks.
+    #[must_use]
+    pub fn attributes(&self) -> &Attributes {
+        &self.attributes
+    }
+
+    /// This mesh with `attributes`, less those of components it does not have.
+    #[must_use]
+    pub fn with_attributes(mut self, attributes: Attributes) -> Self {
+        self.attributes = crate::edit::pruned(&self, attributes);
+        self
+    }
+
+    /// This mesh with other positions; `place` gets the index and the position of each vertex.
+    ///
+    /// # Errors
+    /// `mb.model.mesh_invalid` for a position that is not finite.
+    pub fn moved(&self, mut place: impl FnMut(u32, Point3) -> Point3) -> Result<Self> {
+        let mut out = self.clone();
+        for (index, vertex) in (0..).zip(&mut out.vertices) {
+            vertex.1 = place(index, vertex.1);
+            if !vertex.1.iter().all(|c| c.is_finite()) {
+                return Err(invalid("position"));
+            }
+        }
+        Ok(out)
     }
 
     /// The vertices: identifier and position.
@@ -305,7 +339,7 @@ impl PolyMesh {
 }
 
 /// The sides of a face as directed pairs of vertex indices, the closing side last.
-pub(crate) fn sides(corners: &[u32]) -> impl Iterator<Item = [u32; 2]> + '_ {
+pub fn sides(corners: &[u32]) -> impl Iterator<Item = [u32; 2]> + '_ {
     corners
         .iter()
         .copied()
@@ -343,10 +377,10 @@ fn plane_axes(normal: &Vector3) -> (Vector3, Vector3) {
 }
 
 /// Reads fixed-size numbers from the front of a byte slice.
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl Reader<'_> {
-    fn take<const N: usize>(&mut self) -> Result<[u8; N]> {
+    pub(crate) fn take<const N: usize>(&mut self) -> Result<[u8; N]> {
         let (head, rest) = self
             .0
             .split_first_chunk::<N>()
@@ -355,11 +389,11 @@ impl Reader<'_> {
         Ok(*head)
     }
 
-    fn u32(&mut self) -> Result<u32> {
+    pub(crate) fn u32(&mut self) -> Result<u32> {
         self.take().map(u32::from_le_bytes)
     }
 
-    fn u64(&mut self) -> Result<u64> {
+    pub(crate) fn u64(&mut self) -> Result<u64> {
         self.take().map(u64::from_le_bytes)
     }
 }

@@ -1,0 +1,134 @@
+//! The operations on meshes. Each is a type with its settings that implements
+//! [`Operation`](crate::operation::Operation).
+//!
+//! What an operation leaves in place keeps its identifiers, a face that moves or shrinks keeps
+//! its own, and a split puts its new vertices into the neighboring faces as well, so no gap
+//! opens beside it.
+
+pub mod extrude;
+pub mod inset;
+pub mod loop_cut;
+pub mod place;
+pub mod remove;
+pub mod subdivide;
+
+use std::collections::BTreeSet;
+
+use arc_base::math::Vector3;
+use arc_base::{Error, Result, Tolerance};
+
+use crate::error::codes;
+use crate::identity::ComponentId;
+use crate::mesh::{PolyMesh, newell};
+use crate::operation::Selection;
+
+/// The indices of the picked faces; every face when none is picked.
+pub(crate) fn faces_or_all(mesh: &PolyMesh, picked: &Selection) -> BTreeSet<usize> {
+    if picked.faces.is_empty() {
+        (0..mesh.faces().len()).collect()
+    } else {
+        picked.face_indices(mesh)
+    }
+}
+
+/// The error for the face `face`, which has no normal or would touch itself.
+pub(crate) fn degenerate(face: ComponentId) -> Error {
+    Error::new(codes::FACE_DEGENERATE).with_arg("face", face.to_string())
+}
+
+/// The unit normal of a face of `mesh`.
+pub(crate) fn normal(mesh: &PolyMesh, face: &(ComponentId, Vec<u32>)) -> Result<Vector3> {
+    newell(&mesh.corner_positions(&face.1)).ok_or_else(|| degenerate(face.0))
+}
+
+/// Refuses a length that is not finite or shorter than the linear tolerance.
+pub(crate) fn check_length(length: f64) -> Result<()> {
+    if length.is_finite() && length.abs() >= Tolerance::DEFAULT.linear {
+        Ok(())
+    } else {
+        Err(Error::new(codes::DISTANCE_INVALID))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    //! Meshes and measurements for the tests of the operations.
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use arc_base::Limits;
+    use arc_base::math::Vector3;
+
+    use crate::identity::ComponentId;
+    use crate::mesh::{PolyMesh, newell};
+    use crate::operation::{Changed, Operation, Selection};
+    use crate::primitive::Primitive;
+    use crate::transform::Matrix;
+
+    pub(crate) const LIMITS: Limits = Limits::DEFAULT;
+
+    /// A box of 2 m around the origin.
+    pub(crate) fn cube() -> PolyMesh {
+        let size = 2.0;
+        let cube = Primitive::Box {
+            width: size,
+            depth: size,
+            height: size,
+        };
+        cube.mesh(1, &LIMITS).unwrap()
+    }
+
+    /// The face of `mesh` whose normal is `direction`.
+    pub(crate) fn facing(mesh: &PolyMesh, direction: [f64; 3]) -> ComponentId {
+        let direction = Vector3::from(direction);
+        let found = mesh.faces().iter().find(|(_, corners)| {
+            let normal = newell(&mesh.corner_positions(corners)).unwrap();
+            normal.dot(&direction) > 0.999
+        });
+        found.unwrap().0
+    }
+
+    /// The edges of `mesh` by identifiers.
+    pub(crate) fn edges(mesh: &PolyMesh) -> Vec<[ComponentId; 2]> {
+        let id = |v: u32| mesh.vertices()[v as usize].0;
+        mesh.edges().all.into_iter().map(|e| e.map(id)).collect()
+    }
+
+    /// The volume of a mesh that must be closed.
+    pub(crate) fn volume(mesh: &PolyMesh) -> f64 {
+        let edges = mesh.edges();
+        assert_eq!((edges.border, edges.non_manifold), (0, 0), "not closed");
+        let triangles = mesh.to_triangles(&Matrix::identity(), &LIMITS).unwrap();
+        arc_mesh::measure::volume(&triangles, &LIMITS).unwrap()
+    }
+
+    /// The numbers of vertices, faces and border edges.
+    pub(crate) fn counts(mesh: &PolyMesh) -> (usize, usize, usize) {
+        let edges = mesh.edges();
+        assert_eq!(edges.non_manifold, 0);
+        (mesh.vertices().len(), mesh.faces().len(), edges.border)
+    }
+
+    pub(crate) fn assert_near(found: f64, wanted: f64) {
+        assert!((found - wanted).abs() < 1e-9, "{found} is not {wanted}");
+    }
+
+    /// The result of `operation`, which must succeed and give the same again.
+    pub(crate) fn run(operation: &impl Operation, mesh: &PolyMesh, picked: &Selection) -> Changed {
+        let out = operation.apply(mesh, picked, 2, &LIMITS).unwrap();
+        assert_eq!(operation.apply(mesh, picked, 2, &LIMITS).unwrap(), out);
+        assert_eq!(out.picked.clone().kept(&out.mesh), out.picked);
+        out
+    }
+
+    /// The code `operation` refuses the request with.
+    pub(crate) fn refused(
+        operation: &impl Operation,
+        mesh: &PolyMesh,
+        picked: &Selection,
+    ) -> &'static str {
+        operation
+            .apply(mesh, picked, 2, &LIMITS)
+            .unwrap_err()
+            .code()
+    }
+}

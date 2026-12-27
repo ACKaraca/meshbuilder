@@ -22,3 +22,5 @@ mb-model-transform-sheared = The object would be skewed below this parent, which
 mb-model-hierarchy-cycle = An object cannot be placed below itself.
 mb-model-hierarchy-too-deep = The scene hierarchy can be at most { $max } levels deep.
 mb-model-wrong-type = The command does not work on an object of this type.
+mb-model-setting-range = The value of { $field } is outside its range.
+mb-model-settings-invalid = The stored settings cannot be read.

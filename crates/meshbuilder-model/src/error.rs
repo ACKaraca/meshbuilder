@@ -133,6 +133,19 @@ pub mod codes {
         message_id: "mb-model-wrong-type",
     };
 
+    /// The setting of the argument `field` is outside its range.
+    pub const SETTING_RANGE: ErrorCode = ErrorCode {
+        code: "mb.model.setting_range",
+        category: Category::InvalidInput,
+        message_id: "mb-model-setting-range",
+    };
+    /// A text of a field is not the settings it should hold.
+    pub const SETTINGS_INVALID: ErrorCode = ErrorCode {
+        code: "mb.model.settings_invalid",
+        category: Category::CorruptData,
+        message_id: "mb-model-settings-invalid",
+    };
+
     /// Every code of this crate.
     pub const ALL: &[ErrorCode] = &[
         MESH_INVALID,
@@ -156,6 +169,8 @@ pub mod codes {
         HIERARCHY_CYCLE,
         HIERARCHY_TOO_DEEP,
         WRONG_TYPE,
+        SETTING_RANGE,
+        SETTINGS_INVALID,
     ];
 }
 

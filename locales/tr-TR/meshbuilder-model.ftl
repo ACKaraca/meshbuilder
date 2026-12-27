@@ -23,3 +23,5 @@ mb-model-transform-sheared = Nesne bu üst nesnenin altında yamulurdu; konum, d
 mb-model-hierarchy-cycle = Bir nesne kendi altına yerleştirilemez.
 mb-model-hierarchy-too-deep = Sahne hiyerarşisi en çok { $max } düzey derin olabilir.
 mb-model-wrong-type = Komut bu türden bir nesneyle çalışmaz.
+mb-model-setting-range = { $field } değeri izin verilen aralığın dışında.
+mb-model-settings-invalid = Kayıtlı ayarlar okunamıyor.

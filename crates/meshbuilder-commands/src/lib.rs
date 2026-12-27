@@ -11,12 +11,15 @@ use arc_command::headless::Product;
 use arc_command::{Clock, CommandSpec, Permission, QuantityParam, Registry, UndoBehavior};
 use arc_doc::graph::Evaluators;
 use arc_doc::package::LockOwner;
+use meshbuilder_model::operation::parse_quantity;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 pub mod error;
 pub mod mesh;
 pub mod object;
+pub mod tool;
+pub mod tools;
 
 pub use meshbuilder_model::scene::types;
 
@@ -41,19 +44,17 @@ pub(crate) fn edit(registry: &mut Registry, spec: CommandSpec) -> Result<()> {
 }
 
 /// The value of `param` in `dimension`. A number without a unit is in meters or radians, also in
-/// a text: the command line hands over every value as text.
+/// a text: the command line hands over every value as text. A text may have a decimal comma.
 pub(crate) fn quantity(
     ctx: &arc_command::Context<'_>,
     param: &QuantityParam,
     dimension: Dimension,
 ) -> Result<Quantity> {
-    match param {
-        QuantityParam::Text(text) => match text.trim().parse() {
-            Ok(number) => ctx.quantity(&QuantityParam::Si(number), dimension),
-            Err(_) => ctx.quantity(param, dimension),
-        },
-        QuantityParam::Si(_) => ctx.quantity(param, dimension),
-    }
+    let param = match param {
+        QuantityParam::Text(text) => QuantityParam::Si(parse_quantity(text, dimension)?),
+        QuantityParam::Si(number) => QuantityParam::Si(*number),
+    };
+    ctx.quantity(&param, dimension)
 }
 
 /// The objects a command works on: those named, else the selection.
