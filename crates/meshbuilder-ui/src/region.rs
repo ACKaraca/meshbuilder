@@ -4,8 +4,8 @@
 
 use std::collections::HashSet;
 
-use arc_base::math::Point3;
 use arc_base::ObjectId;
+use arc_base::math::Point3;
 use arc_geom::view::Projection;
 use meshbuilder_model::mesh::newell;
 

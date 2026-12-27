@@ -116,7 +116,6 @@ pub fn setting_label(name: &str) -> Option<&'static str> {
         "y" => Message { message_id: "mb-set-y" },
         "z" => Message { message_id: "mb-set-z" },
         "normal" => Message { message_id: "mb-set-normal" },
-        "scale" => Message { message_id: "mb-set-scale" },
         "margin" => Message { message_id: "mb-set-margin" },
         "offset" => Message { message_id: "mb-set-offset" },
         _ => return None,

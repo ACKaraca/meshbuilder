@@ -213,8 +213,10 @@ pub struct MeshInteraction {
     pub(crate) dirty: bool,
     /// A click took the result; it is committed at the end of the frame.
     take: bool,
+    /// The pointer moved over the view since the tool started.
+    pub(crate) moved: bool,
     /// A handle was pressed: its drag starts at the end of the frame.
-    pressed: Option<([f64; 2], Handle)>,
+    pressed: Option<([f64; 2], Pointer, Handle)>,
     pub(crate) pointer: Option<Pointer>,
     hot: Option<Handle>,
     band: Option<Band>,
@@ -259,6 +261,7 @@ impl MeshInteraction {
             last: None,
             dirty: false,
             take: false,
+            moved: false,
             pressed: None,
             pointer: None,
             hot: None,
@@ -441,8 +444,8 @@ impl MeshInteraction {
         let Some(session) = &mut self.session else {
             return;
         };
-        // Without an event over the view yet there is nothing to follow.
-        if self.pointer.is_some() {
+        // A tool started from a button follows from where the pointer comes into the view.
+        if self.moved {
             session.follow(&pointer, snap, target);
         }
         let shown = session.preview(&snapshot, &self.live);
@@ -519,6 +522,7 @@ impl MeshInteraction {
         let Some(session) = &self.session else {
             return false;
         };
+        self.moved |= event.kind == PointerKind::Move;
         self.dirty |= event.kind == PointerKind::Move && !session.fixed;
         match (event.kind, event.button) {
             (PointerKind::Move, _) => session.held,
@@ -551,12 +555,12 @@ impl MeshInteraction {
                 let gizmo = self.gizmo(cx.read_only());
                 self.pressed = gizmo
                     .and_then(|g| g.at(pointer))
-                    .map(|handle| (event.pixel, handle));
+                    .map(|handle| (event.pixel, *pointer, handle));
                 self.grabbed = self.pressed.is_some();
                 self.grabbed
             }
             PointerKind::Move => {
-                let Some((from, handle)) = self.pressed else {
+                let Some((from, start, handle)) = self.pressed else {
                     let gizmo = self.gizmo(cx.read_only());
                     self.hot = gizmo.and_then(|g| g.at(pointer));
                     return false;
@@ -565,7 +569,7 @@ impl MeshInteraction {
                 if x.hypot(y) > DRAG_THRESHOLD {
                     self.pressed = None;
                     // Nothing to report: the handles stand only where a tool can start.
-                    let _ = self.grab(cx, handle);
+                    let _ = self.grab(cx, handle, &start);
                 }
                 true
             }
@@ -914,8 +918,7 @@ impl Interaction for MeshInteraction {
         self.live.set_form(self.form(revision));
         self.overlays = self.show_band(cx.camera());
         self.overlays.extend(self.show_value(cx));
-        if let (Some(gizmo), Some(pointer)) =
-            (self.gizmo(cx.read_only()), self.current_pointer(cx))
+        if let (Some(gizmo), Some(pointer)) = (self.gizmo(cx.read_only()), self.current_pointer(cx))
         {
             self.overlays.extend(gizmo.overlays(&pointer, self.hot));
         }
@@ -932,6 +935,8 @@ impl Interaction for MeshInteraction {
             more = true;
         }
         if std::mem::take(&mut self.take) {
+            // The last move of the pointer may have come with the release.
+            self.show_session(cx);
             self.commit(cx)?;
             more = true;
         }
@@ -1056,11 +1061,7 @@ impl Interaction for MeshInteraction {
         InteractionOutput {
             status,
             prompt: match session {
-                Some(_) => Some(Prompt::new(
-                    "value",
-                    PROMPT.message_id,
-                    Accept::Expression,
-                )),
+                Some(_) => Some(Prompt::new("value", PROMPT.message_id, Accept::Expression)),
                 None => active.and_then(|s| s.prompt()).cloned(),
             },
             options: PromptControls {

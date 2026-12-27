@@ -208,13 +208,14 @@ fn a_picked_face_is_extruded_alone() {
     window.answer("0.5");
     assert_eq!(window.faces(), 10, "one face moved, four sides are new");
 
-    // The face keeps its identifier, so it is still picked. The digits of a line typed over the
-    // viewport stay in the line: `4` alone would choose a mode and drop what is picked.
+    // The face keeps its identifier, so it is still picked. The digits of a started line stay in
+    // the line: `4` alone would choose a mode and drop what is picked.
     window.frame(vec![egui::Event::PointerMoved(middle)]);
-    for letter in EXTRUDE.chars() {
+    window.frame(vec![egui::Event::Text(EXTRUDE.into())]);
+    for letter in " 0.4".chars() {
         window.frame(vec![egui::Event::Text(letter.into())]);
     }
-    window.answer(" 0.4");
+    window.answer("");
     assert_eq!(window.faces(), 14);
 
     // An export without a file still asks for one in a dialog.
@@ -331,11 +332,11 @@ fn a_rectangle_picks_components_and_a_selected_object_is_dragged() {
     );
     assert_eq!(window.mesh(), before);
 
-    // A copy is selected at once, so the arrow moves it and not the object below it.
+    // A copy is selected at once and follows the pointer until a click, held to X by its key.
     window.press("Duplicate");
     window.frame(vec![egui::Event::PointerMoved(middle)]);
-    let grab = window.text("\u{25cf}") + (tip - dot) * 0.6;
-    drag(&mut window, grab, grab + (tip - dot));
+    window.frame(vec![egui::Event::Text("x".into())]);
+    window.click(middle + (tip - dot));
     let both = places(&window);
     assert_eq!(both.len(), 2);
     assert!(both.contains(&moved) && both.iter().any(|p| p.x > moved.x + 0.05));

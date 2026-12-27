@@ -189,7 +189,11 @@ pub fn extract(
     };
     let (picked, plain): (Vec<_>, Vec<_>) = mesh.edges().all.into_iter().partition(is_picked);
     lines(plain.into_iter().map(Vec::from).collect(), EDGE, EDGE_PX);
-    lines(picked.into_iter().map(Vec::from).collect(), PICKED, PICKED_PX);
+    lines(
+        picked.into_iter().map(Vec::from).collect(),
+        PICKED,
+        PICKED_PX,
+    );
     if let Some(edited) = edited.as_ref().filter(|e| e.mode == Mode::Vertex) {
         let every = (0..).zip(mesh.vertices());
         let (picked, plain): (Vec<_>, Vec<_>) =

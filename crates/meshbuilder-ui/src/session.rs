@@ -202,7 +202,11 @@ impl Session {
                 Verb::Rotate => {
                     if let Some(angle) = self.angle(&anchor, pointer) {
                         let step = if step { 15.0_f64.to_radians() } else { 0.0 };
-                        let angle = if step > 0.0 { round(angle, step) } else { angle };
+                        let angle = if step > 0.0 {
+                            round(angle, step)
+                        } else {
+                            angle
+                        };
                         self.set_angle(angle, pointer);
                     }
                 }
@@ -353,8 +357,7 @@ impl Session {
     // which shears it on the screen; turn in the scene when the operation takes a matrix.
     fn set_angle(&mut self, angle: f64, pointer: &Pointer) {
         let axis = self.to_object(self.turning(pointer));
-        let mirrored =
-            matches!(&self.subject, Subject::Mesh { world, .. } if world.is_mirrored());
+        let mirrored = matches!(&self.subject, Subject::Mesh { world, .. } if world.is_mirrored());
         let own = if mirrored { -angle } else { angle };
         self.settings.insert("angle".into(), json!(own));
         self.settings

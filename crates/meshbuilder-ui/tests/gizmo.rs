@@ -5,7 +5,7 @@
 use arc_base::math::{Point3, Vector3};
 use arc_geom::view::{Projection, ViewFrame};
 use arc_ui::ViewProjection;
-use meshbuilder_ui::gizmo::Handle;
+use meshbuilder_ui::gizmo::{Gizmo, Handle, Verb, across, along};
 use meshbuilder_ui::pick::Pointer;
 
 fn at(view: &ViewProjection, [x, y]: [f64; 2]) -> Pointer {
@@ -28,23 +28,28 @@ fn a_drag_of_a_handle_follows_the_pointer_in_both_projections() {
         let view = ViewProjection::new(camera.unwrap(), 1000, 700);
         let pixel = |p: &Point3| view.model_to_pixel(p).unwrap();
         let middle = pixel(&center);
-        for (handle, axis) in [
-            (Handle::X, Vector3::x()),
-            (Handle::Y, Vector3::y()),
-            (Handle::Z, Vector3::z()),
-        ] {
+        let axes = [Vector3::x(), Vector3::y(), Vector3::z()];
+        let gizmo = |verb| Gizmo { verb, center, axes };
+        for (index, axis) in axes.into_iter().enumerate() {
+            let handle = |verb| Handle {
+                verb,
+                axis: Some(index),
+            };
             let grab = at(&view, pixel(&(center + axis * 0.3)));
-            assert_eq!(Handle::at(&grab, &center), Some(handle));
-            let from = handle.way(&grab, &center).unwrap();
+            for verb in [Verb::Move, Verb::Scale] {
+                assert_eq!(gizmo(verb).at(&grab), Some(handle(verb)));
+            }
+            let from = along(&grab, &center, &axis).unwrap();
             let to = at(&view, pixel(&(center + axis * -1.1)));
-            let way = handle.way(&to, &center).unwrap() - from;
-            assert!((way - axis * -1.4).norm() < 1e-6, "{handle:?} {way}");
+            let way = along(&to, &center, &axis).unwrap() - from;
+            assert!((way + 1.4).abs() < 1e-6, "{index} {way}");
         }
         let dot = at(&view, middle);
-        assert_eq!(Handle::at(&dot, &center), Some(Handle::View));
+        let middle_handle = gizmo(Verb::Move).at(&dot).unwrap();
+        assert_eq!(middle_handle.axis, None);
         let aside = at(&view, [middle[0] + 200.0, middle[1] - 40.0]);
-        assert_eq!(Handle::at(&aside, &center), None);
-        let way = Handle::View.way(&aside, &center).unwrap();
+        assert_eq!(gizmo(Verb::Move).at(&aside), None);
+        let way = across(&aside, &center, &view.frame().forward()).unwrap();
         assert!(way.dot(&view.frame().forward()).abs() < 1e-9);
         let [x, y] = pixel(&(center + way));
         assert!((x - middle[0] - 200.0).abs() < 1e-4 && (y - middle[1] + 40.0).abs() < 1e-4);
@@ -60,5 +65,5 @@ fn a_drag_of_a_handle_follows_the_pointer_in_both_projections() {
     );
     let view = ViewProjection::new(top.unwrap(), 1000, 700);
     let pointer = at(&view, [500.0, 350.0]);
-    assert_eq!(Handle::Z.way(&pointer, &Point3::origin()), None);
+    assert_eq!(along(&pointer, &Point3::origin(), &Vector3::z()), None);
 }

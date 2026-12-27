@@ -124,7 +124,11 @@ pub fn number(
     };
     if response.dragged() {
         ui.data_mut(|d| d.insert_temp(draft, shown));
-        return if live && response.changed() { read(shown) } else { None };
+        return if live && response.changed() {
+            read(shown)
+        } else {
+            None
+        };
     }
     let drafted = ui.data_mut(|d| d.remove_temp::<f64>(draft)).is_some();
     if (drafted && !live) || response.changed() {
@@ -148,9 +152,7 @@ pub fn vector(
         ui.spacing_mut().interact_size.x = width.max(24.0);
         for (axis, letter) in ["X", "Y", "Z"].into_iter().enumerate() {
             let one = value.get(axis).copied().unwrap_or_default();
-            if let Some(new) =
-                number(ui, &format!("{name} {letter}"), one, kind, separator, live)
-            {
+            if let Some(new) = number(ui, &format!("{name} {letter}"), one, kind, separator, live) {
                 let mut all = value;
                 if let Some(slot) = all.get_mut(axis) {
                     *slot = new;
@@ -360,7 +362,9 @@ impl<'a> Fields<'a> {
                 .unwrap_or_default();
             let shows = !choices(inner).is_empty()
                 || inner.get("x-arc-quantity").is_some()
-                || ["boolean", "number", "integer"].iter().any(|t| is_type(inner, t))
+                || ["boolean", "number", "integer"]
+                    .iter()
+                    .any(|t| is_type(inner, t))
                 || (is_type(inner, "array") && (optional || three(&value).is_some()));
             if !shows {
                 continue;

@@ -4,10 +4,10 @@
 use std::collections::HashMap;
 
 use arc_base::math::{Point3, Vector3};
+use meshbuilder_model::PolyMesh;
 use meshbuilder_model::attributes::{Shading, edge_key};
 use meshbuilder_model::edit::{Links, face_normals, key};
 use meshbuilder_model::transform::Matrix;
-use meshbuilder_model::PolyMesh;
 
 /// Faces that differ by up to this angle look smooth unless they say otherwise: twice the angle
 /// between two faces of a round shape, and less than that of a box.
@@ -53,7 +53,11 @@ fn angle_at(points: &[Point3], corners: &[u32], at: usize) -> f64 {
 /// The corners of `mesh` placed by `matrix`.
 #[must_use]
 pub fn corners(mesh: &PolyMesh, matrix: &Matrix) -> Corners {
-    let points: Vec<Point3> = mesh.vertices().iter().map(|(_, p)| matrix.point(p)).collect();
+    let points: Vec<Point3> = mesh
+        .vertices()
+        .iter()
+        .map(|(_, p)| matrix.point(p))
+        .collect();
     let mirrored = matrix.is_mirrored();
     let placed = mesh.moved(|v, _| points.get(v as usize).copied().unwrap_or_default());
     let mut normals = placed.as_ref().map(face_normals).unwrap_or_default();
@@ -64,7 +68,13 @@ pub fn corners(mesh: &PolyMesh, matrix: &Matrix) -> Corners {
     let shading: Vec<Shading> = mesh
         .faces()
         .iter()
-        .map(|(id, _)| mesh.attributes().faces.get(id).map(|f| f.shading).unwrap_or_default())
+        .map(|(id, _)| {
+            mesh.attributes()
+                .faces
+                .get(id)
+                .map(|f| f.shading)
+                .unwrap_or_default()
+        })
         .collect();
     let smooth = |a: u32, b: u32, first: usize, second: usize| {
         let (Some(one), Some(two)) = (shading.get(first), shading.get(second)) else {
@@ -150,7 +160,8 @@ mod tests {
 
     use super::*;
     use meshbuilder_model::attributes::{Attributes, EdgeAttributes, FaceAttributes};
-    use meshbuilder_model::generator::Generator;
+    use meshbuilder_model::generator::{Cone, Generator};
+    use meshbuilder_model::operation::Length;
 
     fn cube() -> PolyMesh {
         // A cylinder with four sides is a box.
@@ -169,7 +180,11 @@ mod tests {
             ..FaceAttributes::default()
         };
         Attributes {
-            faces: mesh.faces().iter().map(|(id, _)| (*id, face.clone())).collect(),
+            faces: mesh
+                .faces()
+                .iter()
+                .map(|(id, _)| (*id, face.clone()))
+                .collect(),
             ..Attributes::default()
         }
     }
@@ -184,7 +199,10 @@ mod tests {
         // One sharp edge does not split the vertices: the light still runs around it.
         let ring: Vec<_> = {
             let (_, corners) = &cube.faces()[0];
-            corners.iter().map(|v| cube.vertices()[*v as usize].0).collect()
+            corners
+                .iter()
+                .map(|v| cube.vertices()[*v as usize].0)
+                .collect()
         };
         for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
             let sharp = EdgeAttributes {

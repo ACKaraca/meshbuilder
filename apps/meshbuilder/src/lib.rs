@@ -8,9 +8,7 @@ use arc_app::commands as app;
 use arc_app::product::{
     Entry, Extractor, FileType, PathDialog, PathFilter, PathMode, Product, ProductBuilder,
 };
-use arc_app::shell::{
-    self, CommandLinePanel, InitialView, ShellConfig, ToolItem, ViewportPanel,
-};
+use arc_app::shell::{self, CommandLinePanel, InitialView, ShellConfig, ToolItem, ViewportPanel};
 use arc_base::{Error, Result};
 use arc_command::Clock;
 use arc_doc::package::LockOwner;

@@ -23,7 +23,7 @@ use crate::focus::{Focus, WORLD, mesh_of, of_components, of_objects, users};
 use crate::gizmo::{Handle, Verb};
 use crate::interaction::MeshInteraction;
 use crate::live::{Form, Problem, Request};
-use crate::pick::Mode;
+use crate::pick::{Mode, Pointer};
 use crate::session::{Hold, Session, Subject, command_of, verb_of};
 
 /// The parameters that name what a command works on.
@@ -88,23 +88,32 @@ impl MeshInteraction {
             return self.start_verb(cx, verb, params, over_view);
         }
         let Some(tool) = self.tool(command).cloned() else {
-            self.run(cx, command, params)?;
-            // The copy lies on the original: it is carried off at once.
-            if command == DUPLICATE {
-                return self.start_verb(cx, Verb::Move, Map::new(), over_view);
+            let outcome = self.run(cx, command, params)?;
+            // The copy lies on the original: it is carried off at once. The shell selects it
+            // only after this.
+            if command == DUPLICATE
+                && let Some(copies) = &outcome.selection
+            {
+                let session = self.object_session(cx, Verb::Move, Map::new(), copies)?;
+                self.follow_from_here(session, over_view);
             }
             return Ok(());
         };
         let given = !params.is_empty();
-        let mut session = self.mesh_session(cx, &tool, None, params)?;
+        let session = self.mesh_session(cx, &tool, None, params)?;
         if given || tool.drag.is_none() {
             return self.finish(cx, session).map_err(|(e, _)| e);
         }
+        self.follow_from_here(session, over_view);
+        Ok(())
+    }
+
+    /// Starts `session`; with the pointer `over_view` it follows from where that is now.
+    fn follow_from_here(&mut self, mut session: Session, over_view: bool) {
         if over_view && let Some(pointer) = self.pointer {
             session.follow(&pointer, self.snap, None);
         }
         self.begin(session);
-        Ok(())
     }
 
     /// A session of `tool` on the picked components of the edited object, or on the whole mesh of
@@ -167,8 +176,7 @@ impl MeshInteraction {
             world,
         };
         let axes = self.axes(&focus, verb);
-        let mut session =
-            Session::new(subject, verb, initial, focus.center, focus.normal, axes);
+        let mut session = Session::new(subject, verb, initial, focus.center, focus.normal, axes);
         session.settings = settings;
         Ok(session)
     }
@@ -192,14 +200,11 @@ impl MeshInteraction {
         over_view: bool,
     ) -> Result<()> {
         let given = !params.is_empty();
-        let mut session = self.verb_session(cx, verb, params)?;
+        let session = self.verb_session(cx, verb, params)?;
         if given {
             return self.finish(cx, session).map_err(|(e, _)| e);
         }
-        if over_view && let Some(pointer) = self.pointer {
-            session.follow(&pointer, self.snap, None);
-        }
-        self.begin(session);
+        self.follow_from_here(session, over_view);
         Ok(())
     }
 
@@ -214,8 +219,18 @@ impl MeshInteraction {
             let tool = tool.ok_or_else(|| Error::new(codes::NO_COMPONENTS))?;
             return self.mesh_session(cx, &tool, Some(verb), params);
         }
+        self.object_session(cx, verb, params, cx.selection())
+    }
+
+    /// A session that moves, turns or scales the objects `selected`.
+    fn object_session(
+        &self,
+        cx: &InteractionContext<'_>,
+        verb: Verb,
+        params: Map<String, Value>,
+        selected: &[ObjectId],
+    ) -> Result<Session> {
         let snapshot = cx.document()?.snapshot();
-        let selected = cx.selection();
         let mut ids = Vec::new();
         for id in selected {
             let above = scene::ancestors(&snapshot, *id)?;
@@ -245,14 +260,17 @@ impl MeshInteraction {
         ))
     }
 
-    /// Starts the drag of `handle`.
-    pub(crate) fn grab(&mut self, cx: &InteractionContext<'_>, handle: Handle) -> Result<()> {
+    /// Starts the drag of `handle`, pressed at `start`.
+    pub(crate) fn grab(
+        &mut self,
+        cx: &InteractionContext<'_>,
+        handle: Handle,
+        start: &Pointer,
+    ) -> Result<()> {
         let mut session = self.verb_session(cx, handle.verb, Map::new())?;
         session.hold = handle.axis.map(|axis| Hold { axis, plane: false });
         session.held = true;
-        if let Some(pointer) = self.pointer {
-            session.follow(&pointer, self.snap, None);
-        }
+        session.follow(start, self.snap, None);
         self.begin(session);
         Ok(())
     }
@@ -260,6 +278,7 @@ impl MeshInteraction {
     fn begin(&mut self, session: Session) {
         self.last = None;
         self.dirty = true;
+        self.moved = false;
         self.session = Some(session);
     }
 

@@ -227,7 +227,10 @@ impl PropertiesPanel {
                     if ui.add(primary_button(take)).clicked() {
                         self.live.ask(Request::Commit);
                     }
-                    if ui.button(resolve(cx.localize, LEAVE.message_id, &[])).clicked() {
+                    if ui
+                        .button(resolve(cx.localize, LEAVE.message_id, &[]))
+                        .clicked()
+                    {
                         self.live.ask(Request::Cancel);
                     }
                 });
@@ -244,7 +247,11 @@ impl PropertiesPanel {
         id: ObjectId,
         object: &SceneObject,
     ) {
-        section_header(ui, &resolve(cx.localize, OBJECT_SECTION.message_id, &[]), None);
+        section_header(
+            ui,
+            &resolve(cx.localize, OBJECT_SECTION.message_id, &[]),
+            None,
+        );
         let separator = arc_ui::decimal_separator(cx.language);
         let text = |name: &str| label(cx.localize, name);
         let draft = self.name.take().filter(|(of, _)| *of == id);
@@ -266,7 +273,11 @@ impl PropertiesPanel {
             }
         }
         let place = &object.placement;
-        let at = [place.translation.x, place.translation.y, place.translation.z];
+        let at = [
+            place.translation.x,
+            place.translation.y,
+            place.translation.z,
+        ];
         let shown = text("position");
         let new = row(ui, &shown, |ui| {
             vector(ui, &shown, at, Number::of(Unit::Length), separator, false)
@@ -284,10 +295,13 @@ impl PropertiesPanel {
             let new = row(ui, &shown, |ui| {
                 vector(ui, &shown, now, Number::of(unit), separator, false)
             });
-            let axes = ["x", "y", "z"].iter().zip(now.iter().zip(new.iter().flatten()));
+            let axes = ["x", "y", "z"]
+                .iter()
+                .zip(now.iter().zip(new.iter().flatten()));
             for (axis, (old, new)) in axes {
                 if old.to_bits() != new.to_bits() {
-                    cx.actions.push(set(id, &format!("{field}_{axis}"), (*new).into()));
+                    cx.actions
+                        .push(set(id, &format!("{field}_{axis}"), (*new).into()));
                 }
             }
         }
@@ -313,15 +327,15 @@ impl Panel for PropertiesPanel {
             .id_salt("properties")
             .auto_shrink(false)
             .show(ui, |ui| {
-            self.tool(ui, cx);
-            let object = selected.and_then(|id| Some((id, SceneObject::of(&snapshot, id).ok()?)));
-            let Some((id, object)) = object else {
-                let text = |message: &Message| resolve(cx.localize, message.message_id, &[]);
-                empty_state(ui, &text(&NOTHING), text(&NOTHING_HINT));
-                return;
-            };
-            ui.push_id(id, |ui| self.object(ui, cx, id, &object));
-        });
+                self.tool(ui, cx);
+                let object =
+                    selected.and_then(|id| Some((id, SceneObject::of(&snapshot, id).ok()?)));
+                let Some((id, object)) = object else {
+                    let text = |message: &Message| resolve(cx.localize, message.message_id, &[]);
+                    empty_state(ui, &text(&NOTHING), text(&NOTHING_HINT));
+                    return;
+                };
+                ui.push_id(id, |ui| self.object(ui, cx, id, &object));
+            });
     }
 }
-
