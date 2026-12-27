@@ -53,6 +53,8 @@ pub struct Pointer {
     pub at: Point3,
     /// The pixels that span one unit on that plane.
     pub pixels_per_unit: f64,
+    /// Parts behind a face are picked too: the picture shows them.
+    pub through: bool,
 }
 
 impl Pointer {
@@ -337,6 +339,9 @@ pub fn pick(
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
     if found.is_empty() {
         return Ok(None);
+    }
+    if pointer.through {
+        return Ok(found.first().map(|(_, _, component)| *component));
     }
     let trees = scene.trees()?;
     for (_, point, component) in found {

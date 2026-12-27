@@ -13,6 +13,7 @@ fn at(view: &ViewProjection, [x, y]: [f64; 2]) -> Pointer {
         camera: *view.frame(),
         at: view.pixel_to_model([x, y]).unwrap(),
         pixels_per_unit: view.pixels_per_unit().unwrap(),
+        through: false,
     }
 }
 

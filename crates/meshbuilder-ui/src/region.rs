@@ -83,7 +83,7 @@ fn inside(placed: &Placed, pointer: &Pointer, mode: Mode, region: &Region) -> Ve
         outline.is_some_and(|o| region.takes(&o))
     };
     let edges = placed.mesh.edges();
-    let open = edges.border > 0;
+    let every_side = edges.border > 0 || pointer.through;
     let looks_here = |corners: &[u32]| {
         let ring: Vec<Point3> = corners
             .iter()
@@ -100,7 +100,7 @@ fn inside(placed: &Placed, pointer: &Pointer, mode: Mode, region: &Region) -> Ve
     };
     let faces = || {
         let every = placed.mesh.faces().iter();
-        every.filter(|(_, corners)| open || looks_here(corners))
+        every.filter(|(_, corners)| every_side || looks_here(corners))
     };
     let id = |v: u32| placed.mesh.vertices().get(v as usize).map(|(id, _)| *id);
     match mode {

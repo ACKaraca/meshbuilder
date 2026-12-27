@@ -75,6 +75,7 @@ fn beside(view: &ViewProjection, p: &Point3, right: f64) -> Pointer {
         camera: *view.frame(),
         at: view.pixel_to_model([x + right, y]).unwrap(),
         pixels_per_unit: view.pixels_per_unit().unwrap(),
+        through: false,
     }
 }
 

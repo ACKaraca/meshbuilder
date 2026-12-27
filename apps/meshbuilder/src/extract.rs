@@ -18,13 +18,17 @@ use meshbuilder_model::material::{Material, Surface, materials};
 use meshbuilder_model::scene::{self, MATERIAL, MESH, OBJECT, SceneObject};
 use meshbuilder_model::transform::Matrix;
 use meshbuilder_model::{ComponentId, PolyMesh};
-use meshbuilder_ui::live::{Edited, Live};
+use meshbuilder_ui::live::{Display, Edited, Live};
 use meshbuilder_ui::pick::Mode;
 
 use crate::shade::{Corners, corners};
 
 /// The color of edges (sRGB).
 const EDGE: [u8; 4] = [30, 34, 40, 255];
+/// The color of edges without faces, which shows on a dark and a light background (sRGB).
+const WIRE: [u8; 4] = [128, 140, 156, 255];
+/// The opacity of faces that show what is behind them.
+const SEE_THROUGH: u8 = 90;
 /// The color of what is picked (sRGB).
 const PICKED: [u8; 4] = [255, 145, 30, 255];
 /// The width of edges in pixels, of picked ones and of the dots of vertices.
@@ -144,9 +148,13 @@ pub fn extract(
     let own = SceneObject::read(&object.values)?.material;
     let corners = corners(&mesh, &matrix);
     let groups = colored(&mesh, &corners, edited.as_ref(), own, &materials(snapshot)?);
-    for (color, triangles) in groups {
-        if triangles.is_empty() {
+    let display = live.display();
+    for (mut color, triangles) in groups {
+        if triangles.is_empty() || (display == Display::Wire && color != PICKED) {
             continue;
+        }
+        if display.shows_behind() {
+            color[3] = color[3].min(SEE_THROUGH);
         }
         let normals = Channel::Vec3(corners.normals.clone());
         let part = TriMeshBuilder::new(corners.positions.clone(), triangles)
@@ -188,7 +196,11 @@ pub fn extract(
         ends.is_some_and(|(a, b)| edited.picked.edges.contains(&edge_key([a, b])))
     };
     let (picked, plain): (Vec<_>, Vec<_>) = mesh.edges().all.into_iter().partition(is_picked);
-    lines(plain.into_iter().map(Vec::from).collect(), EDGE, EDGE_PX);
+    // The edges of an object being edited are its handles: they always show.
+    if display != Display::Surface || edited.is_some() {
+        let color = if display == Display::Wire { WIRE } else { EDGE };
+        lines(plain.into_iter().map(Vec::from).collect(), color, EDGE_PX);
+    }
     lines(
         picked.into_iter().map(Vec::from).collect(),
         PICKED,

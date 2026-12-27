@@ -126,25 +126,96 @@ const GROUP_SHAPES: Message = Message {
     message_id: "mb-app-group-shapes",
 };
 
+/// A way to draw the meshes: the text that chooses it, its icon, its name and what it shows.
+type Look = (&'static str, &'static str, Message, Message);
+
+const LOOKS: [Look; 4] = [
+    (
+        "display.edges",
+        "display-edges",
+        Message {
+            message_id: "mb-app-display-edges",
+        },
+        Message {
+            message_id: "mb-app-display-edges-hint",
+        },
+    ),
+    (
+        "display.surface",
+        "display-shaded",
+        Message {
+            message_id: "mb-app-display-surface",
+        },
+        Message {
+            message_id: "mb-app-display-surface-hint",
+        },
+    ),
+    (
+        "display.wire",
+        "display-wire",
+        Message {
+            message_id: "mb-app-display-wire",
+        },
+        Message {
+            message_id: "mb-app-display-wire-hint",
+        },
+    ),
+    (
+        "display.xray",
+        "display-xray",
+        Message {
+            message_id: "mb-app-display-xray",
+        },
+        Message {
+            message_id: "mb-app-display-xray-hint",
+        },
+    ),
+];
+
+const TAB_VIEW: Message = Message {
+    message_id: "mb-app-tab-view",
+};
+const GROUP_DISPLAY: Message = Message {
+    message_id: "mb-app-group-display",
+};
+
+/// How the viewport draws, and the whole scene in view.
+fn view() -> CommandTab {
+    let look = |(line, icon, label, hint): &Look| ToolItem::IconButton {
+        label: label.message_id.to_owned(),
+        hint: Some(hint.message_id.to_owned()),
+        line: (*line).to_owned(),
+        icon: (*icon).to_owned(),
+        size: ButtonSize::Large,
+    };
+    let mut items: Vec<ToolItem> = LOOKS.iter().map(look).collect();
+    items.push(ToolItem::ZoomExtentsIcon {
+        label: ZOOM_EXTENTS.message_id.to_owned(),
+        hint: None,
+        icon: "zoom-extents".to_owned(),
+        size: ButtonSize::Large,
+    });
+    CommandTab {
+        label: TAB_VIEW.message_id.to_owned(),
+        groups: vec![CommandGroup {
+            label: GROUP_DISPLAY.message_id.to_owned(),
+            items,
+        }],
+        context: None,
+    }
+}
+
 /// The command tabs.
 #[must_use]
 pub fn command_tabs(registry: &Registry) -> Vec<CommandTab> {
     let label = Message {
         message_id: "mb-app-tab-edit",
     };
-    let mut edit = tab(registry, &label, EDIT);
-    if let Some(files) = edit.groups.last_mut() {
-        files.items.push(ToolItem::ZoomExtentsIcon {
-            label: ZOOM_EXTENTS.message_id.to_owned(),
-            hint: None,
-            icon: "zoom-extents".to_owned(),
-            size: ButtonSize::Small,
-        });
-    }
+    let edit = tab(registry, &label, EDIT);
     let label = Message {
         message_id: "mb-app-tab-mesh",
     };
-    vec![create(), edit, tab(registry, &label, MESH)]
+    vec![create(), edit, tab(registry, &label, MESH), view()]
 }
 
 /// The icons by name: the SVG sources of `apps/meshbuilder/icons`.

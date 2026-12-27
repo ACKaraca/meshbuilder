@@ -207,7 +207,7 @@ fn a_picked_face_is_extruded_alone() {
     assert_eq!(window.faces(), 6);
 
     // The camera looks at the middle of the box.
-    window.tool("Edit", "Zoom Extents");
+    window.tool("Display", "Zoom Extents");
     window.click(middle);
     window.tool("Mesh", "Extrude");
     window.answer("0.5");
@@ -248,7 +248,7 @@ fn a_drag_of_an_arrow_moves_the_picked_face_by_one_command() {
     let middle = window.place("\u{2068}\u{2069} viewport");
     window.frame(vec![egui::Event::PointerMoved(middle)]);
     window.frame(vec![egui::Event::Text("4".into())]);
-    window.tool("Edit", "Zoom Extents");
+    window.tool("Display", "Zoom Extents");
     window.click(middle);
 
     // A click on a handle moves and picks nothing, and Escape drops a drag.
@@ -305,7 +305,7 @@ fn a_drag_of_an_arrow_moves_the_picked_face_by_one_command() {
 fn a_rectangle_picks_components_and_a_selected_object_is_dragged() {
     let (mut window, dir) = window("region");
     let middle = window.place("\u{2068}\u{2069} viewport");
-    window.tool("Edit", "Zoom Extents");
+    window.tool("Display", "Zoom Extents");
     let drag = |window: &mut Window, from: egui::Pos2, to: egui::Pos2| {
         window.button(from, true);
         window.frame(vec![egui::Event::PointerMoved(from + (to - from) * 0.5)]);

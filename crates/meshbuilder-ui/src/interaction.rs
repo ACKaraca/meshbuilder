@@ -38,7 +38,7 @@ use serde_json::{Map, Value};
 
 use crate::focus::{self, Focus, WORLD, converted, mesh_of, of_components, of_objects};
 use crate::gizmo::{AXES, Gizmo, Handle, Verb};
-use crate::live::{Edited, Live};
+use crate::live::{Display, Edited, Live};
 use crate::pick::{Component, Mode, Pointer, Scene, pick};
 use crate::region::{Region, pick_region};
 use crate::session::{Hold, Session, Snap, Subject};
@@ -111,6 +111,14 @@ const VERBS: [(Verb, &str, Message); 3] = [
             message_id: "mb-ui-handles-scale",
         },
     ),
+];
+
+/// The texts that choose how the viewport draws the meshes.
+pub const DISPLAYS: [(Display, &str); 4] = [
+    (Display::Edges, "display.edges"),
+    (Display::Surface, "display.surface"),
+    (Display::Wire, "display.wire"),
+    (Display::XRay, "display.xray"),
 ];
 
 /// How a drag snaps: the text that switches it and its label.
@@ -503,6 +511,7 @@ impl MeshInteraction {
             camera,
             at: self.pointer.map_or(camera.target(), |p| p.at),
             pixels_per_unit: height / view_height(&camera),
+            through: self.live.display().shows_behind(),
         })
     }
 
@@ -786,6 +795,10 @@ impl MeshInteraction {
             let on = self.snap == *snap;
             self.snap = if on { Snap::Off } else { *snap };
             self.dirty = true;
+        } else if let Some((display, _)) = DISPLAYS.iter().find(|(_, id)| *id == text) {
+            self.live.set_display(*display);
+            let objects = meshbuilder_model::scene::objects(&cx.document()?.snapshot())?;
+            cx.ask_extraction(&objects.into_keys().collect::<Vec<_>>());
         } else if text == OWN_AXES.0 {
             self.own_axes = !self.own_axes;
         } else if let Some(axis) = HOLDS.iter().position(|(id, _)| *id == text) {
@@ -895,6 +908,7 @@ impl Interaction for MeshInteraction {
             camera: *cx.camera(),
             at,
             pixels_per_unit,
+            through: self.live.display().shows_behind(),
         };
         self.height = Some(pixels_per_unit * view_height(cx.camera()));
         self.pointer = Some(pointer);

@@ -29,6 +29,29 @@ pub struct Edited {
     pub picked: Selection,
 }
 
+/// How the viewport draws the meshes.
+// shortcut: one choice for all documents, keep it by document when people compare two of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Display {
+    /// Shaded faces with their edges.
+    #[default]
+    Edges,
+    /// Shaded faces alone.
+    Surface,
+    /// Edges alone.
+    Wire,
+    /// Faces that show what is behind them, with edges.
+    XRay,
+}
+
+impl Display {
+    /// What lies behind a face is seen.
+    #[must_use]
+    pub fn shows_behind(self) -> bool {
+        matches!(self, Self::Wire | Self::XRay)
+    }
+}
+
 /// The settings of a tool as a panel shows them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Form {
@@ -84,6 +107,7 @@ struct State {
     requests: Vec<Request>,
     release: bool,
     text_focus: Option<bool>,
+    display: Display,
 }
 
 /// The shared state.
@@ -150,6 +174,17 @@ impl Live {
     #[must_use]
     pub fn take_release(&self) -> bool {
         std::mem::take(&mut self.state().release)
+    }
+
+    /// How the viewport draws the meshes.
+    #[must_use]
+    pub fn display(&self) -> Display {
+        self.state().display
+    }
+
+    /// Changes how the viewport draws the meshes; the caller asks for them to be drawn again.
+    pub fn set_display(&self, display: Display) {
+        self.state().display = display;
     }
 
     /// Tells whether a text field had the keyboard when this frame was drawn.
