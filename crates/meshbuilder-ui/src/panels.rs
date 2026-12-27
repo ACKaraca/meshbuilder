@@ -11,6 +11,7 @@ use arc_ui::controls::{empty_state, primary_button, section_header};
 use arc_ui::egui::{self, Key, ScrollArea, Ui};
 use arc_ui::{Intent, LineAction, TreeCommands, TreeItem, TreeSource, TreeView};
 use arc_ui::{matches_filter, resolve};
+use meshbuilder_commands::modifier::{Kind, modifier_kinds};
 use meshbuilder_commands::object::{PARENT, SET, SET_FIELD};
 use meshbuilder_commands::shapes::shape_of;
 use meshbuilder_model::scene::{self, SceneObject};
@@ -18,6 +19,7 @@ use serde_json::{Map, Value, json};
 
 use crate::form::{Fields, Number, Unit, label, row, vector};
 use crate::live::{Live, Request};
+use crate::modifiers;
 
 struct Message {
     message_id: &'static str,
@@ -187,6 +189,7 @@ pub struct PropertiesPanel {
     live: Live,
     /// The name being typed and the object it is for.
     name: Option<(ObjectId, String)>,
+    kinds: Vec<Kind>,
 }
 
 /// An edit of a field of `object`.
@@ -202,7 +205,11 @@ impl PropertiesPanel {
     /// The panel that shows the form of `live`.
     #[must_use]
     pub fn new(live: Live) -> Self {
-        Self { live, name: None }
+        Self {
+            live,
+            name: None,
+            kinds: modifier_kinds(),
+        }
     }
 
     /// The settings of the running tool, or of the last one.
@@ -366,6 +373,7 @@ impl Panel for PropertiesPanel {
                     // A running tool is about to end the shape: its sizes are no help then.
                     if !self.live.form().is_some_and(|form| form.running) {
                         shape(ui, cx, &snapshot, id, &object);
+                        modifiers::show(ui, cx, &snapshot, id, &object, &self.kinds);
                     }
                     self.object(ui, cx, id, &object);
                 });

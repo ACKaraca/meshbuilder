@@ -33,3 +33,5 @@ mb-app-display-wire = Tel kafes
 mb-app-display-wire-hint = Yalnız kenarları gösterir. Tıklama arkada kalanı da seçer.
 mb-app-display-xray = Saydam
 mb-app-display-xray-hint = Yüzeylerin arkasını gösterir. Tıklama arkada kalanı da seçer.
+mb-app-tab-modify = Değiştirici
+mb-app-group-modify = Seçili nesneye ekle

@@ -217,7 +217,7 @@ pub struct MeshInteraction {
     /// What is picked and where; the stamp says from what it was made.
     focus: Option<(Stamp, Option<Focus>)>,
     /// The meshes at a revision, for picking.
-    scene: Option<(u64, Scene)>,
+    scene: Option<((u64, Mode), Scene)>,
     pub(crate) session: Option<Session>,
     pub(crate) last: Option<Last>,
     /// The running tool has to be shown again.
@@ -371,11 +371,14 @@ impl MeshInteraction {
     // shortcut: one change prepares every mesh again, keep those that did not change when large
     // scenes make the first pick after an edit slow.
     fn scene(&mut self, snapshot: &Snapshot) -> &Scene {
-        let revision = snapshot.revision();
-        let old = self.scene.take().filter(|(of, _)| *of == revision);
+        let stamp = (snapshot.revision(), self.mode);
+        let old = self.scene.take().filter(|(of, _)| *of == stamp);
         let (_, scene) = self.scene.insert(
             // An object that cannot be read is not drawn either: there is nothing to pick.
-            old.unwrap_or_else(|| (revision, Scene::read(snapshot).unwrap_or_default())),
+            old.unwrap_or_else(|| {
+                let scene = Scene::read(snapshot, self.mode);
+                (stamp, scene.unwrap_or_default())
+            }),
         );
         scene
     }

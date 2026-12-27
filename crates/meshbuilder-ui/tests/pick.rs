@@ -93,7 +93,7 @@ fn every_visible_component_is_picked_and_a_hidden_one_is_not() {
     let mut scene = Drawing::new();
     let object = scene.create(json!({"shape": "box"}));
     let snapshot = scene.document.snapshot();
-    let shown = Scene::read(&snapshot).unwrap();
+    let shown = Scene::read(&snapshot, Mode::Face).unwrap();
     let mesh = scene::mesh_of(&snapshot, object, &Limits::DEFAULT)
         .unwrap()
         .unwrap();
@@ -150,7 +150,7 @@ fn another_object_hides_components_and_a_click_can_be_kept_to_one_object() {
     // On the way from the eye to the box at the origin.
     let front = scene.create(json!({"shape": "box", "position": [1.5, -2.5, 2]}));
     let snapshot = scene.document.snapshot();
-    let shown = Scene::read(&snapshot).unwrap();
+    let shown = Scene::read(&snapshot, Mode::Face).unwrap();
     let corner = {
         let mesh = scene::mesh_of(&snapshot, back, &Limits::DEFAULT);
         let mesh = mesh.unwrap().unwrap();
@@ -176,7 +176,7 @@ fn a_region_takes_what_lies_inside_and_to_the_left_what_it_touches() {
     let object = scene.create(json!({"shape": "box"}));
     let other = scene.create(json!({"shape": "plane", "position": [0, 0, 40]}));
     let snapshot = scene.document.snapshot();
-    let shown = Scene::read(&snapshot).unwrap();
+    let shown = Scene::read(&snapshot, Mode::Face).unwrap();
     for view in views() {
         let pointer = beside(&view, &Point3::origin(), 0.0);
         let picked = |start, end, mode, first, only| {

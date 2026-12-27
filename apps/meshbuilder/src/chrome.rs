@@ -5,6 +5,7 @@ use arc_app::commands as app;
 use arc_app::shell::{ButtonSize, CommandGroup, CommandTab, ToolItem};
 use arc_command::Registry;
 use meshbuilder_commands::mesh::{DELETE_COMPONENTS, EXTRUDE, INSET, LOOP, MERGE, SUBDIVIDE};
+use meshbuilder_commands::modifier::{ADD, Kind, modifier_kinds};
 use meshbuilder_commands::object::{
     CREATE, DELETE, DUPLICATE, INSTANCE, MOVE_OBJECTS, ROTATE_OBJECTS, SCALE_OBJECTS,
 };
@@ -126,6 +127,51 @@ const GROUP_SHAPES: Message = Message {
     message_id: "mb-app-group-shapes",
 };
 
+/// The modifiers, the first ones large. Each button adds one to the selected object.
+fn modify() -> CommandTab {
+    let item = |(index, kind): (usize, Kind)| ToolItem::IconButton {
+        label: kind.label.to_owned(),
+        hint: Some(kind.description.to_owned()),
+        line: format!("{ADD} {}", kind.name),
+        icon: modifier_icon(&kind.name).to_owned(),
+        size: if index < LARGE_MODIFIERS {
+            ButtonSize::Large
+        } else {
+            ButtonSize::Small
+        },
+    };
+    CommandTab {
+        label: TAB_MODIFY.message_id.to_owned(),
+        groups: vec![CommandGroup {
+            label: GROUP_MODIFY.message_id.to_owned(),
+            items: modifier_kinds().into_iter().enumerate().map(item).collect(),
+        }],
+        context: None,
+    }
+}
+
+/// The icon of the modifier `name`.
+fn modifier_icon(name: &str) -> &str {
+    match name {
+        "catmull_clark" => "subsurf",
+        "radial_array" => "array-radial",
+        "boolean" => "boolean-difference",
+        "wireframe" => "display-wire",
+        "stretch" => "scale",
+        "spherify" => "cast",
+        "smooth" => "relax",
+        same => same,
+    }
+}
+
+const LARGE_MODIFIERS: usize = 2;
+const TAB_MODIFY: Message = Message {
+    message_id: "mb-app-tab-modify",
+};
+const GROUP_MODIFY: Message = Message {
+    message_id: "mb-app-group-modify",
+};
+
 /// A way to draw the meshes: the text that chooses it, its icon, its name and what it shows.
 type Look = (&'static str, &'static str, Message, Message);
 
@@ -215,7 +261,13 @@ pub fn command_tabs(registry: &Registry) -> Vec<CommandTab> {
     let label = Message {
         message_id: "mb-app-tab-mesh",
     };
-    vec![create(), edit, tab(registry, &label, MESH), view()]
+    vec![
+        create(),
+        edit,
+        tab(registry, &label, MESH),
+        modify(),
+        view(),
+    ]
 }
 
 /// The icons by name: the SVG sources of `apps/meshbuilder/icons`.
@@ -232,6 +284,7 @@ pub fn icons() -> Vec<(String, String)> {
         "align",
         "apply",
         "array",
+        "array-radial",
         "assign-material",
         "bend",
         "bevel",
@@ -399,6 +452,10 @@ mod tests {
             let known = registry.get(command).is_some();
             assert!(known || command.starts_with("app."), "{command}");
             let icon = icon.trim_start_matches('!').to_owned();
+            assert!(names.contains(&icon), "{icon}");
+        }
+        for kind in modifier_kinds() {
+            let icon = modifier_icon(&kind.name).to_owned();
             assert!(names.contains(&icon), "{icon}");
         }
         for shape in shapes() {

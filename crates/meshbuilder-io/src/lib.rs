@@ -91,6 +91,12 @@ const PARAMETERS_DROPPED: Reason = Reason {
     severity: Severity::Info,
     message_id: "mb-io-parameters-dropped",
 };
+const MODIFIER_SKIPPED: Reason = Reason {
+    code: "mb.io.modifier_skipped",
+    outcome: Outcome::Dropped,
+    severity: Severity::Warning,
+    message_id: "mb-io-modifier-skipped",
+};
 
 const ATTRIBUTES_LOST: Reason = Reason {
     code: "mb.io.attributes_not_written",

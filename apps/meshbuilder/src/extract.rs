@@ -15,6 +15,7 @@ use arc_gpu::scene::{
 use arc_mesh::{AttributeKey, Channel, TriMeshBuilder};
 use meshbuilder_model::attributes::edge_key;
 use meshbuilder_model::material::{Material, Surface, materials};
+use meshbuilder_model::modifier::Refers;
 use meshbuilder_model::scene::{self, MATERIAL, MESH, OBJECT, SceneObject};
 use meshbuilder_model::{ComponentId, PolyMesh};
 use meshbuilder_ui::live::{Display, Edited, Live};
@@ -107,26 +108,37 @@ pub fn extract(
     let origin = matrix.point(&Point3::origin());
     let edited = live.edited().filter(|e| e.object == object.id);
     let own = SceneObject::read(&object.values)?.material;
-    let corners = corners(&mesh, &matrix);
-    let groups = colored(&mesh, &corners, edited.as_ref(), own, &materials(snapshot)?);
     let display = live.display();
-    for (mut color, triangles) in groups {
-        if triangles.is_empty() || (display == Display::Wire && color != PICKED) {
-            continue;
+    let materials = materials(snapshot)?;
+    // While components of a mesh with modifiers are picked, the surface is the result and the
+    // mesh itself shows as its edges and the picked faces.
+    let modified = live.modified(snapshot, object.id, &limits)?;
+    let surfaces = [
+        modified.as_ref().map(|result| (result, None)),
+        Some((&mesh, edited.as_ref())),
+    ];
+    for (mesh, edited) in surfaces.into_iter().flatten() {
+        let corners = corners(mesh, &matrix);
+        let cage = modified.is_some() && edited.is_some();
+        for (mut color, triangles) in colored(mesh, &corners, edited, own, &materials) {
+            let hidden = (cage || display == Display::Wire) && color != PICKED;
+            if triangles.is_empty() || hidden {
+                continue;
+            }
+            if cage || display.shows_behind() {
+                color[3] = color[3].min(SEE_THROUGH);
+            }
+            let normals = Channel::Vec3(corners.normals.clone());
+            let part = TriMeshBuilder::new(corners.positions.clone(), triangles)
+                .channel(AttributeKey::Normal, normals)
+                .build(&limits)?;
+            let geometry = extraction.add_geometry(part, origin);
+            extraction.items.push(RenderItem::Mesh(MeshItem {
+                geometry,
+                origin,
+                instances: vec![MeshInstance::new(Color::from_srgb8(color))],
+            }));
         }
-        if display.shows_behind() {
-            color[3] = color[3].min(SEE_THROUGH);
-        }
-        let normals = Channel::Vec3(corners.normals.clone());
-        let part = TriMeshBuilder::new(corners.positions.clone(), triangles)
-            .channel(AttributeKey::Normal, normals)
-            .build(&limits)?;
-        let geometry = extraction.add_geometry(part, origin);
-        extraction.items.push(RenderItem::Mesh(MeshItem {
-            geometry,
-            origin,
-            instances: vec![MeshInstance::new(Color::from_srgb8(color))],
-        }));
     }
     let vertices = mesh.vertices().iter();
     let points: Vec<[f32; 3]> = vertices
@@ -220,6 +232,37 @@ pub fn dependents(snapshot: &Snapshot, changes: &Changes) -> Vec<ObjectId> {
                 })
                 .map(|(_, o)| o.id),
         );
+    }
+    let everything = scene::objects(snapshot).unwrap_or_default();
+    // What refers to a changed object through a modifier, over several steps.
+    let users: Vec<(ObjectId, ObjectId)> = everything
+        .into_keys()
+        .filter_map(|id| Some((id, SceneObject::of(snapshot, id).ok()?)))
+        .flat_map(|(id, object)| {
+            let refers = object
+                .modifiers
+                .into_iter()
+                .map(|m| m.kind.settings().refers());
+            let targets = refers.filter_map(|refers| match refers {
+                Refers::Place(target) | Refers::Shape(target) => Some(target),
+                Refers::Nowhere => None,
+            });
+            targets.map(move |target| (id, target)).collect::<Vec<_>>()
+        })
+        .collect();
+    let mut redrawn = changed(OBJECT);
+    redrawn.extend(&out);
+    loop {
+        let next = users
+            .iter()
+            .filter(|(user, target)| redrawn.contains(target) && !redrawn.contains(user))
+            .map(|(user, _)| *user)
+            .collect::<Vec<_>>();
+        if next.is_empty() {
+            break;
+        }
+        redrawn.extend(&next);
+        out.extend(next);
     }
     out
 }

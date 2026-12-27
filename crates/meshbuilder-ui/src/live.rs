@@ -244,9 +244,30 @@ impl Live {
             (state.meshes.get(&mesh).cloned(), edited)
         };
         match shown {
-            Some(mesh) => Ok(Some(mesh)),
-            None if edited => Ok(scene::mesh_of(snapshot, id, limits)?.map(Arc::new)),
-            None => Ok(scene::evaluated(snapshot, id, limits)?.map(Arc::new)),
+            Some(mesh) if edited => Ok(Some(mesh)),
+            Some(mesh) => scene::evaluated_from(snapshot, id, &mesh, limits).map(Some),
+            None if edited => scene::mesh_of(snapshot, id, limits),
+            None => Ok(scene::evaluated(snapshot, id, limits)?.map(|e| Arc::clone(&e.mesh))),
         }
+    }
+
+    /// What the modifiers make of the mesh whose components are picked; `None` without any.
+    ///
+    /// # Errors
+    /// The errors of [`scene::evaluated`].
+    pub fn modified(
+        &self,
+        snapshot: &Snapshot,
+        id: ObjectId,
+        limits: &Limits,
+    ) -> Result<Option<Arc<PolyMesh>>> {
+        let object = SceneObject::of(snapshot, id)?;
+        let edited = self.edited().is_some_and(|e| e.object == id);
+        if !edited || !object.modifiers.iter().any(|m| m.enabled) {
+            return Ok(None);
+        }
+        let cage = self.mesh(snapshot, id, limits)?;
+        cage.map(|cage| scene::evaluated_from(snapshot, id, &cage, limits))
+            .transpose()
     }
 }

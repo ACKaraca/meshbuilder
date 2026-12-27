@@ -114,6 +114,6 @@ fn every_command_survives_adversarial_parameters() {
     // The hierarchy walks end for every object, and a mesh that was stored can be read.
     for id in scene::objects(&snapshot).unwrap().into_keys() {
         scene::ancestors(&snapshot, id).unwrap();
-        scene::mesh_of(&snapshot, id, &arc_base::Limits::DEFAULT).unwrap();
+        scene::evaluated(&snapshot, id, &arc_base::Limits::DEFAULT).unwrap();
     }
 }

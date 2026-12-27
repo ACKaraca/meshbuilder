@@ -32,3 +32,5 @@ mb-app-display-wire = Wireframe
 mb-app-display-wire-hint = Shows only the edges. Clicks also pick what lies behind.
 mb-app-display-xray = See-through
 mb-app-display-xray-hint = Shows what lies behind the faces. Clicks pick it as well.
+mb-app-tab-modify = Modifiers
+mb-app-group-modify = Add to the selected object

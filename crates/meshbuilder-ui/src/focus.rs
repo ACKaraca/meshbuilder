@@ -1,5 +1,7 @@
 //! What the next tool works on, where it stands and which way it looks.
 
+use std::sync::Arc;
+
 use arc_base::math::{Point3, Vector3};
 use arc_base::{Limits, ObjectId, Result};
 use arc_doc::Snapshot;
@@ -129,6 +131,6 @@ pub(crate) fn users(snapshot: &Snapshot, mesh: ObjectId) -> Vec<ObjectId> {
 }
 
 /// The mesh commands edit of `object`; `None` when it has none or it cannot be read.
-pub(crate) fn mesh_of(snapshot: &Snapshot, object: ObjectId) -> Option<PolyMesh> {
+pub(crate) fn mesh_of(snapshot: &Snapshot, object: ObjectId) -> Option<Arc<PolyMesh>> {
     scene::mesh_of(snapshot, object, &Limits::DEFAULT).ok()?
 }

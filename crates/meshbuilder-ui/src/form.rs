@@ -19,6 +19,9 @@ const AUTOMATIC: Message = Message {
     message_id: "mb-ui-automatic",
 };
 
+const NO_OBJECT: Message = Message {
+    message_id: "mb-ui-no-other-object",
+};
 const ADD_POINT: Message = Message {
     message_id: "mb-ui-add-point",
 };
@@ -273,6 +276,11 @@ fn number_kind(schema: &Value) -> Number {
     }
 }
 
+/// Whether `schema` is the identifier of an object.
+fn is_object(schema: &Value) -> bool {
+    schema.get("format") == Some(&json!("uuid"))
+}
+
 fn is_points(value: &Value) -> bool {
     let list = value.as_array().filter(|list| !list.is_empty());
     list.is_some_and(|list| list.iter().all(Value::is_array))
@@ -376,6 +384,26 @@ fn field(
         });
         return picked;
     }
+    if is_object(schema) {
+        let current = value.as_str().unwrap_or_default();
+        let name_of = cx.objects.iter().find(|(id, _)| id == current);
+        let mut picked = None;
+        let none = resolve(cx.localize, NO_OBJECT.message_id, &[]);
+        let combo = egui::ComboBox::from_id_salt(("object", name))
+            .selected_text(name_of.map_or(none.as_str(), |(_, name)| name))
+            .width(ui.available_width() - 4.0);
+        combo.show_ui(ui, |ui| {
+            if ui.selectable_label(current.is_empty(), &none).clicked() {
+                picked = Some(Value::Null);
+            }
+            for (id, name) in &cx.objects {
+                if ui.selectable_label(id == current, name).clicked() {
+                    picked = Some(Value::from(id.as_str()));
+                }
+            }
+        });
+        return picked;
+    }
     if is_type(schema, "boolean") {
         let mut on = value.as_bool().unwrap_or_default();
         return ui.checkbox(&mut on, "").changed().then_some(on.into());
@@ -426,6 +454,8 @@ pub struct Fields<'a> {
     pub separator: char,
     /// Values count while they are dragged.
     pub live: bool,
+    /// The identifiers and names of the objects a setting can name.
+    pub objects: Vec<(String, String)>,
 }
 
 impl<'a> Fields<'a> {
@@ -436,6 +466,7 @@ impl<'a> Fields<'a> {
             localize: cx.localize,
             separator: arc_ui::decimal_separator(cx.language),
             live,
+            objects: Vec::new(),
         }
     }
 
@@ -461,7 +492,9 @@ impl<'a> Fields<'a> {
                 .or_else(|| property.get("default"))
                 .cloned()
                 .unwrap_or_default();
+            let names_object = is_object(inner);
             let shows = !choices(inner).is_empty()
+                || names_object
                 || inner.get("x-arc-quantity").is_some()
                 || ["boolean", "number", "integer"]
                     .iter()
@@ -473,7 +506,7 @@ impl<'a> Fields<'a> {
             }
             let text = label(self.localize, name);
             let changed = row(ui, &text, |ui| {
-                if !optional {
+                if !optional || names_object {
                     return field(ui, self, name, &text, inner, &value);
                 }
                 let mut automatic = value.is_null();

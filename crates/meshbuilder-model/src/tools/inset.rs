@@ -84,7 +84,7 @@ impl Operation for InsetFaces {
 }
 
 /// The corners of the outline `positions` with every side moved inward by `distance`.
-fn outline(
+pub(crate) fn outline(
     positions: &[Point3],
     normal: Vector3,
     face: ComponentId,

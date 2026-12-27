@@ -8,6 +8,7 @@ pub mod form;
 pub mod gizmo;
 pub mod interaction;
 pub mod live;
+mod modifiers;
 pub mod panels;
 pub mod pick;
 pub mod region;

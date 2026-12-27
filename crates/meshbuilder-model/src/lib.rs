@@ -15,6 +15,8 @@
 //! or a file format.
 
 pub mod attributes;
+mod cache;
+pub mod combine;
 pub mod edit;
 pub mod error;
 pub mod generator;

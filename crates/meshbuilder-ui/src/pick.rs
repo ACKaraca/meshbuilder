@@ -4,6 +4,8 @@
 //! one on the screen within [`APERTURE`] pixels that no face hides. Every object of the scene
 //! hides what is behind it.
 
+use std::sync::Arc;
+
 use arc_base::math::{Point3, Vector3};
 use arc_base::{Limits, ObjectId, Result};
 use arc_doc::Snapshot;
@@ -109,7 +111,7 @@ impl Pointer {
 #[derive(Debug)]
 pub(crate) struct Placed {
     pub(crate) object: ObjectId,
-    pub(crate) mesh: PolyMesh,
+    pub(crate) mesh: Arc<PolyMesh>,
     pub(crate) points: Vec<Point3>,
     /// The placement turns the faces inside out.
     pub(crate) mirrored: bool,
@@ -152,14 +154,15 @@ impl<'a> Trees<'a> {
 }
 
 impl Scene {
-    /// The meshes of `snapshot`. An object that cannot be read is not drawn either, so it is left
-    /// out.
+    /// The meshes of `snapshot` as `mode` picks them: whole objects as they are drawn, their
+    /// components in the mesh that is edited. An object that cannot be read is not drawn either,
+    /// so it is left out.
     ///
     /// # Errors
     /// `doc.type.*` when the types are not registered.
-    pub fn read(snapshot: &Snapshot) -> Result<Self> {
+    pub fn read(snapshot: &Snapshot, mode: Mode) -> Result<Self> {
         let objects = snapshot.iter_type(OBJECT)?;
-        let meshes = objects.filter_map(|(_, object)| place(snapshot, object.id).ok()?);
+        let meshes = objects.filter_map(|(_, object)| place(snapshot, object.id, mode).ok()?);
         Ok(Self {
             meshes: meshes.collect(),
         })
@@ -208,12 +211,17 @@ impl Scene {
     }
 }
 
-fn place(snapshot: &Snapshot, id: ObjectId) -> Result<Option<(Placed, TriMesh)>> {
+fn place(snapshot: &Snapshot, id: ObjectId, mode: Mode) -> Result<Option<(Placed, TriMesh)>> {
     let limits = Limits::DEFAULT;
     if !scene::is_visible(snapshot, id)? || SceneObject::of(snapshot, id)?.locked {
         return Ok(None);
     }
-    let Some(mesh) = scene::mesh_of(snapshot, id, &limits)? else {
+    let mesh = if mode == Mode::Object {
+        scene::evaluated(snapshot, id, &limits)?.map(|e| Arc::clone(&e.mesh))
+    } else {
+        scene::mesh_of(snapshot, id, &limits)?
+    };
+    let Some(mesh) = mesh else {
         return Ok(None);
     };
     let matrix = scene::world_matrix(snapshot, id)?;

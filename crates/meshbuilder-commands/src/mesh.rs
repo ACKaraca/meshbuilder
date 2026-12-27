@@ -68,7 +68,8 @@ pub(crate) fn edit_mesh(
     let limits = *ctx.limits();
     let txn = ctx.txn()?;
     let id = mesh_id(txn.snapshot(), object)?;
-    let mesh = MeshData::of(txn.snapshot(), id, &limits)?.mesh(id, &limits)?;
+    let mesh = scene::mesh_of(txn.snapshot(), object, &limits)?;
+    let mesh = mesh.ok_or_else(|| Error::new(codes::NO_MESH))?;
     let Changed { mesh, picked } = operation(&mesh, &limits)?;
     let size = (mesh.vertices().len(), mesh.faces().len());
     write_mesh(txn, id, &MeshData::Edited(mesh))?;

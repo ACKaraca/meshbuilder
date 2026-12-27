@@ -171,7 +171,7 @@ impl MeshInteraction {
             tool: tool.clone(),
             object,
             mesh,
-            base: Arc::new(base),
+            base: base,
             picked,
             inverse: world.inverse()?,
             world,

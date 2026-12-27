@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use arc_base::math::{Point3, Vector3};
 use arc_base::{Error, Limits, ObjectId, Result};
@@ -28,7 +29,8 @@ use meshbuilder_model::scene::{self, MeshData, SceneObject};
 use meshbuilder_model::transform::Matrix;
 
 use crate::{
-    ATTRIBUTES_LOST, HIERARCHY_FLATTENED, PARAMETERS_DROPPED, TRIANGULATED, add_loss, codes, color,
+    ATTRIBUTES_LOST, HIERARCHY_FLATTENED, MODIFIER_SKIPPED, PARAMETERS_DROPPED, TRIANGULATED,
+    add_loss, codes, color,
 };
 
 /// The format of a mesh file.
@@ -75,16 +77,12 @@ pub struct Export {
     pub report: LossReport,
 }
 
-/// The mesh the object draws. Every export takes it from here.
-fn drawn(snapshot: &Snapshot, id: ObjectId, limits: &Limits) -> Result<Option<PolyMesh>> {
-    scene::evaluated(snapshot, id, limits)
-}
-
 /// An object to write.
 struct Item {
     id: ObjectId,
     object: SceneObject,
-    mesh: PolyMesh,
+    /// The mesh the object draws, after its modifiers.
+    mesh: Arc<PolyMesh>,
     world: Matrix,
 }
 
@@ -140,17 +138,24 @@ pub fn export_mesh(
             MeshData::of(snapshot, mesh_id, limits)?,
             MeshData::Primitive(_) | MeshData::Generated(_)
         );
-        let Some(mesh) = drawn(snapshot, id, limits)? else {
+        let parameters = primitive || object.modifiers.iter().any(|m| m.enabled);
+        let Some(drawn) = scene::evaluated(snapshot, id, limits)? else {
             continue;
         };
         let item = Item {
             id,
             world: scene::world_matrix(snapshot, id)?,
             object,
-            mesh,
+            mesh: Arc::clone(&drawn.mesh),
         };
         let name = item.object.name.clone();
-        losses.push((PARAMETERS_DROPPED, id, name.clone(), usize::from(primitive)));
+        losses.push((
+            PARAMETERS_DROPPED,
+            id,
+            name.clone(),
+            usize::from(parameters),
+        ));
+        losses.push((MODIFIER_SKIPPED, id, name.clone(), drawn.problems.len()));
         if format != Format::Glb {
             let parent = !scene::ancestors(snapshot, id)?.is_empty();
             losses.push((HIERARCHY_FLATTENED, id, name.clone(), usize::from(parent)));
