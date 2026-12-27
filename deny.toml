@@ -3,6 +3,10 @@
 
 [graph]
 all-features = true
+# The certificates `rustls-platform-verifier` carries for the browser only (CDLA-Permissive-2.0,
+# not on the allowlist). Nothing built here holds them: the applications are not built for the
+# browser. `arc-core` leaves them out in the same way.
+exclude = ["webpki-root-certs"]
 
 [advisories]
 yanked = "deny"
