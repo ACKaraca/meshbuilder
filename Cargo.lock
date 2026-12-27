@@ -106,7 +106,7 @@ dependencies = [
 [[package]]
 name = "arc-app"
 version = "0.1.0"
-source = "git+https://github.com/ACKaraca/arc-core?rev=bd48278295d3b5b47cab7492f9fca57f8c60a3ed#bd48278295d3b5b47cab7492f9fca57f8c60a3ed"
+source = "git+https://github.com/ACKaraca/arc-core?rev=a2acc69d7702832e4954b62d0a92ea438bc6bf56#a2acc69d7702832e4954b62d0a92ea438bc6bf56"
 dependencies = [
  "arc-base",
  "arc-command",
@@ -139,7 +139,7 @@ dependencies = [
 [[package]]
 name = "arc-base"
 version = "0.1.0"
-source = "git+https://github.com/ACKaraca/arc-core?rev=bd48278295d3b5b47cab7492f9fca57f8c60a3ed#bd48278295d3b5b47cab7492f9fca57f8c60a3ed"
+source = "git+https://github.com/ACKaraca/arc-core?rev=a2acc69d7702832e4954b62d0a92ea438bc6bf56#a2acc69d7702832e4954b62d0a92ea438bc6bf56"
 dependencies = [
  "glam 0.34.4",
  "nalgebra",
@@ -151,7 +151,7 @@ dependencies = [
 [[package]]
 name = "arc-command"
 version = "0.1.0"
-source = "git+https://github.com/ACKaraca/arc-core?rev=bd48278295d3b5b47cab7492f9fca57f8c60a3ed#bd48278295d3b5b47cab7492f9fca57f8c60a3ed"
+source = "git+https://github.com/ACKaraca/arc-core?rev=a2acc69d7702832e4954b62d0a92ea438bc6bf56#a2acc69d7702832e4954b62d0a92ea438bc6bf56"
 dependencies = [
  "arc-base",
  "arc-doc",
@@ -168,7 +168,7 @@ dependencies = [
 [[package]]
 name = "arc-doc"
 version = "0.1.0"
-source = "git+https://github.com/ACKaraca/arc-core?rev=bd48278295d3b5b47cab7492f9fca57f8c60a3ed#bd48278295d3b5b47cab7492f9fca57f8c60a3ed"
+source = "git+https://github.com/ACKaraca/arc-core?rev=a2acc69d7702832e4954b62d0a92ea438bc6bf56#a2acc69d7702832e4954b62d0a92ea438bc6bf56"
 dependencies = [
  "arc-base",
  "arc-swap",
@@ -183,7 +183,7 @@ dependencies = [
 [[package]]
 name = "arc-geom"
 version = "0.1.0"
-source = "git+https://github.com/ACKaraca/arc-core?rev=bd48278295d3b5b47cab7492f9fca57f8c60a3ed#bd48278295d3b5b47cab7492f9fca57f8c60a3ed"
+source = "git+https://github.com/ACKaraca/arc-core?rev=a2acc69d7702832e4954b62d0a92ea438bc6bf56#a2acc69d7702832e4954b62d0a92ea438bc6bf56"
 dependencies = [
  "arc-base",
  "robust",
@@ -195,7 +195,7 @@ dependencies = [
 [[package]]
 name = "arc-gpu"
 version = "0.1.0"
-source = "git+https://github.com/ACKaraca/arc-core?rev=bd48278295d3b5b47cab7492f9fca57f8c60a3ed#bd48278295d3b5b47cab7492f9fca57f8c60a3ed"
+source = "git+https://github.com/ACKaraca/arc-core?rev=a2acc69d7702832e4954b62d0a92ea438bc6bf56#a2acc69d7702832e4954b62d0a92ea438bc6bf56"
 dependencies = [
  "arc-base",
  "arc-doc",
@@ -207,7 +207,7 @@ dependencies = [
 [[package]]
 name = "arc-io-common"
 version = "0.1.0"
-source = "git+https://github.com/ACKaraca/arc-core?rev=bd48278295d3b5b47cab7492f9fca57f8c60a3ed#bd48278295d3b5b47cab7492f9fca57f8c60a3ed"
+source = "git+https://github.com/ACKaraca/arc-core?rev=a2acc69d7702832e4954b62d0a92ea438bc6bf56#a2acc69d7702832e4954b62d0a92ea438bc6bf56"
 dependencies = [
  "arc-base",
  "miniz_oxide 0.9.1",
@@ -218,7 +218,7 @@ dependencies = [
 [[package]]
 name = "arc-io-mesh"
 version = "0.1.0"
-source = "git+https://github.com/ACKaraca/arc-core?rev=bd48278295d3b5b47cab7492f9fca57f8c60a3ed#bd48278295d3b5b47cab7492f9fca57f8c60a3ed"
+source = "git+https://github.com/ACKaraca/arc-core?rev=a2acc69d7702832e4954b62d0a92ea438bc6bf56#a2acc69d7702832e4954b62d0a92ea438bc6bf56"
 dependencies = [
  "arc-base",
  "arc-io-common",
@@ -229,7 +229,7 @@ dependencies = [
 [[package]]
 name = "arc-mesh"
 version = "0.1.0"
-source = "git+https://github.com/ACKaraca/arc-core?rev=bd48278295d3b5b47cab7492f9fca57f8c60a3ed#bd48278295d3b5b47cab7492f9fca57f8c60a3ed"
+source = "git+https://github.com/ACKaraca/arc-core?rev=a2acc69d7702832e4954b62d0a92ea438bc6bf56#a2acc69d7702832e4954b62d0a92ea438bc6bf56"
 dependencies = [
  "arc-base",
  "arc-geom",
@@ -238,7 +238,7 @@ dependencies = [
 [[package]]
 name = "arc-solve"
 version = "0.1.0"
-source = "git+https://github.com/ACKaraca/arc-core?rev=bd48278295d3b5b47cab7492f9fca57f8c60a3ed#bd48278295d3b5b47cab7492f9fca57f8c60a3ed"
+source = "git+https://github.com/ACKaraca/arc-core?rev=a2acc69d7702832e4954b62d0a92ea438bc6bf56#a2acc69d7702832e4954b62d0a92ea438bc6bf56"
 dependencies = [
  "arc-base",
 ]
@@ -255,7 +255,7 @@ dependencies = [
 [[package]]
 name = "arc-ui"
 version = "0.1.0"
-source = "git+https://github.com/ACKaraca/arc-core?rev=bd48278295d3b5b47cab7492f9fca57f8c60a3ed#bd48278295d3b5b47cab7492f9fca57f8c60a3ed"
+source = "git+https://github.com/ACKaraca/arc-core?rev=a2acc69d7702832e4954b62d0a92ea438bc6bf56#a2acc69d7702832e4954b62d0a92ea438bc6bf56"
 dependencies = [
  "arc-base",
  "arc-command",
@@ -272,7 +272,7 @@ dependencies = [
 [[package]]
 name = "arc-winsec"
 version = "0.1.0"
-source = "git+https://github.com/ACKaraca/arc-core?rev=bd48278295d3b5b47cab7492f9fca57f8c60a3ed#bd48278295d3b5b47cab7492f9fca57f8c60a3ed"
+source = "git+https://github.com/ACKaraca/arc-core?rev=a2acc69d7702832e4954b62d0a92ea438bc6bf56#a2acc69d7702832e4954b62d0a92ea438bc6bf56"
 dependencies = [
  "windows-sys 0.61.2",
 ]

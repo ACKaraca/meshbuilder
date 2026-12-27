@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use arc_base::math::{Point3, Vector3};
+use arc_base::math::Point3;
 use arc_base::{Cancel, Color, Limits, ObjectId, Result};
 use arc_doc::events::Changes;
 use arc_doc::{Object, Snapshot};
@@ -16,7 +16,6 @@ use arc_mesh::{AttributeKey, Channel, TriMeshBuilder};
 use meshbuilder_model::attributes::edge_key;
 use meshbuilder_model::material::{Material, Surface, materials};
 use meshbuilder_model::scene::{self, MATERIAL, MESH, OBJECT, SceneObject};
-use meshbuilder_model::transform::Matrix;
 use meshbuilder_model::{ComponentId, PolyMesh};
 use meshbuilder_ui::live::{Display, Edited, Live};
 use meshbuilder_ui::pick::Mode;
@@ -38,12 +37,6 @@ const VERTEX_PX: f32 = 6.0;
 /// The most edges or vertices drawn of one object.
 // shortcut: a denser mesh shows no edges, draw them in the shader when dense meshes are common.
 const MAX_EDGES: usize = 100_000;
-/// How far edges are drawn in front of the faces, as a part of the size of the object: lines and
-/// faces have the same depth otherwise and hide each other in patches.
-// shortcut: a fixed part shows as a gap in close-ups and still hides some line ends, use the depth
-// allowance for lines once arc-gpu has it (arc-core#158).
-const EDGE_LIFT: f64 = 2.0e-3;
-
 /// The offset of `to` from `from` as GPU coordinates.
 #[allow(
     clippy::cast_possible_truncation,
@@ -52,38 +45,6 @@ const EDGE_LIFT: f64 = 2.0e-3;
 fn offset(from: &Point3, to: &Point3) -> [f32; 3] {
     let d = to - from;
     [d.x as f32, d.y as f32, d.z as f32]
-}
-
-/// The placed vertices of `mesh`, moved off the surface by [`EDGE_LIFT`].
-fn lifted(mesh: &PolyMesh, matrix: &Matrix, corners: &Corners) -> Vec<Point3> {
-    let points = mesh.vertices().iter().map(|(_, p)| matrix.point(p));
-    let mut points: Vec<Point3> = points.collect();
-    let mut normals = vec![Vector3::zeros(); points.len()];
-    for ((_, face), triangles) in mesh.faces().iter().zip(&corners.faces) {
-        // Any triangle of a face knows the normals of the face at its corners.
-        for (vertex, drawn) in mesh.triangulate_face(face).iter().zip(triangles) {
-            let Some(at) = drawn.first().and_then(|d| corners.normals.get(*d as usize)) else {
-                continue;
-            };
-            for corner in vertex {
-                if let Some(sum) = normals.get_mut(*corner as usize) {
-                    *sum += Vector3::new(at[0].into(), at[1].into(), at[2].into());
-                }
-            }
-        }
-    }
-    let Some(first) = points.first().copied() else {
-        return points;
-    };
-    let (low, high) = points
-        .iter()
-        .fold((first, first), |(low, high), p| (low.inf(p), high.sup(p)));
-    let lift = (high - low).norm() * EDGE_LIFT;
-    for (point, normal) in points.iter_mut().zip(&normals) {
-        // No direction where the faces around a vertex cancel out: it stays on the surface.
-        *point += normal.try_normalize(0.0).unwrap_or_default() * lift;
-    }
-    points
 }
 
 /// The color of a surface as the viewport shows it.
@@ -167,7 +128,10 @@ pub fn extract(
             instances: vec![MeshInstance::new(Color::from_srgb8(color))],
         }));
     }
-    let points = lifted(&mesh, &matrix, &corners);
+    let vertices = mesh.vertices().iter();
+    let points: Vec<[f32; 3]> = vertices
+        .map(|(_, p)| offset(&origin, &matrix.point(p)))
+        .collect();
     let mut lines = |paths: Vec<Vec<u32>>, color: [u8; 4], width: f32| {
         if paths.is_empty() || paths.len() > MAX_EDGES {
             return;
@@ -175,15 +139,17 @@ pub fn extract(
         let path = |indices: Vec<u32>| LinePath {
             points: indices
                 .iter()
-                .filter_map(|v| points.get(*v as usize))
-                .map(|p| offset(&origin, p))
+                .filter_map(|v| points.get(*v as usize).copied())
                 .collect(),
             closed: false,
         };
         extraction.items.push(RenderItem::Lines(LineItem {
             origin,
             paths: paths.into_iter().map(path).collect(),
-            style: LineStyle::round(LineWidth::Screen(width)),
+            style: LineStyle {
+                on_faces: true,
+                ..LineStyle::round(LineWidth::Screen(width))
+            },
             color: Color::from_srgb8(color),
         }));
     };

@@ -1130,6 +1130,8 @@ impl Interaction for MeshInteraction {
             },
             overlays: self.overlays.clone(),
             inline_arguments: true,
+            // The picked parts have their own color, which a tint of the object would hide.
+            plain: self.mode != Mode::Object,
             history: self.files.clone(),
             pointer_icon: (hot && session.is_none()).then_some(CursorIcon::Grab),
             ..InteractionOutput::default()
