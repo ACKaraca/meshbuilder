@@ -25,3 +25,4 @@ mb-ui-automatic = Automatic
 mb-ui-section-object = Object
 mb-ui-nothing-selected = Nothing selected
 mb-ui-nothing-selected-hint = Click an object in the view or in the list.
+mb-ui-sculpt = Sculpt

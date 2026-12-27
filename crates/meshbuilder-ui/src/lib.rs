@@ -11,6 +11,7 @@ pub mod live;
 pub mod panels;
 pub mod pick;
 pub mod region;
+pub mod sculpt;
 mod session;
 pub mod shortcuts;
 mod tooling;
